@@ -1,30 +1,9 @@
 {
-  "user_info": {
-    "uid": 31003,
-    "gid": 31003
-  },
-  "yq_version":"v4.16.2",
-  "tmp_directory":"/tmp/general_setup_temp",
-  "wsl_share_path":"\\\\wsl.localhost",
-  "wsl_config_path":"/etc/wsl.conf",
-  "wsl_share": "/mnt/wsl",
-  "unix_sock": "unix://",
-  "docker":{
-    "distro_name": "tiki_docker",
-    "host_name": "tiki-docker",
-    "username": "tiki_docker",
-    "wsl_config": "docker.wsl.conf",
-    "groupid": 36257,
-    "group": "docker",
-    "share_dir": "share/docker",
-    "sock": "docker.sock",
-    "host_tcp": "tcp://127.0.0.1:2375"
-  },
-  "podman": {
-    "distro_name": "tiki_podman",
-    "host_name": "tiki-podman",
-    "username": "tiki_podman",
-    "wsl_config": "docker.wsl.conf"
-  }
+  "main_distro": "Ubuntu",
+  "supported_distros": [ "Ubuntu", "Debian", "Alpine" ],
+  "tmp_directory": "/tmp/general_setup_temp",
+  "wsl_share_path": "\\\\wsl.localhost",
+  "yq_version": "latest"
 }
 
+  

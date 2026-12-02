@@ -1,10 +1,14 @@
+# WSL configuration (auto-generated based on host system specs)
 # https://docs.microsoft.com/en-us/windows/wsl/wsl-config
 # https://learn.microsoft.com/en-us/windows/wsl/networking
+#
+# Generated dynamically by main_init.ps1 based on your host's RAM and CPU.
+# Override any value by running: main_init.ps1 --memory=16 --processors=8
 
 [wsl2]
-memory=3GB
-swap=6GB
-processors=4
+memory=18GB
+swap=8GB
+processors=-1
 vmIdleTimeout=3600000
 localhostForwarding=true
 nestedVirtualization=true

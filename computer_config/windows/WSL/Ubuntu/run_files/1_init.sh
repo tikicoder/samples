@@ -105,8 +105,7 @@ if [ ! -z "$(command -v code)" ]; then
   code --install-extension hashicorp.terraform
   code --install-extension github.vscode-codeql
   code --install-extension ms-azuretools.vscode-containers
-  code --install-extension ms-azuretools.vscode-docker
-  code --install-extension docker.docker
+  # Docker CLI only — no Docker Desktop extension needed (installed via apt)
   code --install-extension golang.go
   code --install-extension ms-vscode.hexeditor
   code --install-extension visualstudioexptteam.vscodeintellicode
@@ -198,27 +197,33 @@ echo "" >> "${user_bash_file}"
 
 
 echo "Docker Setup"
-# Docker Requirments
+# Docker engine — install from official repo (no Docker Desktop)
 # https://docs.docker.com/engine/install/ubuntu/
-# https://dev.to/bowmanjd/install-docker-on-windows-wsl-without-docker-desktop-34m9
 sudo apt-get -y install \
   ca-certificates \
   curl \
   gnupg \
   lsb-release
 
-# Docker GPG / Docker repo
-source /etc/os-release
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
 echo \
   "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu \
   $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
 
+# Install Docker engine — full package including containerd + compose plugin
+apt-get update -y 2>/dev/null || {
+  echo "Docker repo not yet available for this Ubuntu release — falling back to distro packages"
+  sudo apt-get -y install docker.io docker-compose-plugin
+  exit 0
+}
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 
+# Add current user to docker group so no sudo needed for docker commands
+if ! getent group docker | grep -qw "$USER"; then
+  sudo usermod -aG docker $USER
+fi
 
-# Docker CLI
-sudo apt-get update
-sudo apt-get install -y docker-ce-cli
+echo "Docker setup complete. Run 'newgrp docker' or re-login for group changes."
 
 echo "JQ"
 # JQ

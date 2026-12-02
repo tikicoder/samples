@@ -42,10 +42,16 @@ sudo apt install -y --fix-missing dos2unix
 mkdir -p "${HOME}/.local/bin"
 sudo chown -R $current_user:$current_user "${HOME}/.local"
 
-# This is creating a local python environment I can use as the user
-sudo python3 -m venv "${HOME}/.local/python"
-sudo chown -R $current_user:$current_user "${HOME}/.local/python" 
-source "${HOME}/.local/python/bin/activate" 
+# This is creating a local python environment I can use as the user (idempotent)
+venv_path="${HOME}/.local/python"
+if [ ! -d "${venv_path}" ] || [ -z "$(ls -A ${venv_path} 2>/dev/null)" ]; then
+    sudo python3 -m venv "${venv_path}"
+    echo "Python venv created at ${venv_path}"
+else
+    echo "Python venv already exists, skipping: ${venv_path}"
+fi
+sudo chown -R $current_user:$current_user "${venv_path}" 
+source "${venv_path}/bin/activate" 
 
 if [ ! -f "${HOME}/.local/python/pip.conf" ]; then
     echo "[install]" | sudo tee "${HOME}/.local/python/pip.conf"

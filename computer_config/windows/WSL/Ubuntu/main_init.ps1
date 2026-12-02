@@ -2,53 +2,89 @@ $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
 
 . "$(Join-Path -Path $scriptPath_init_mainset -ChildPath "general\defaults.ps1")"
 
-if ($(wsl -l | Where-Object {$_ -ieq $($general_defaults.main_distro) -or $_ -ieq "$($general_defaults.main_distro) (Default)"} | Measure-Object).Count -lt 1){
-    write-host "Opening $($general_defaults.main_distro) to Configure Once configured please type exit to go back to PowerShell"
-  Start-Process "wsl.exe" -ArgumentList @("--install", "-d", $general_defaults.main_distro) -passthru -Wait
-  
-  write-host "Waiting for $($general_defaults.main_distro) to be configured"
-  while(($(wsl -l | Where-Object {$_ -ieq $($general_defaults.main_distro) -or $_ -ieq "$($general_defaults.main_distro) (Default)"} | Measure-Object).Count -lt 1)){
-    Start-Sleep -m 500
-  }
-  write-host "$($general_defaults.main_distro) installed"
-
-  write-host "$($general_defaults.main_distro): Pending User Setup"
-  while($(wsl -d $($general_defaults.main_distro) echo ``whoami``) -ieq "root"){
-    Start-Sleep -m 500
-  }
-  wsl --setdefault $($general_defaults.main_distro)
+# --- Distro registration check (idempotent) ---
+function Get-RegisteredDistros {
+  return wsl --list --quiet 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 }
 
+$distroName = $general_defaults.main_distro
+if (-not $distroName) {
+  Write-Error "main_distro not set in defaults.json"
+  exit 1
+}
 
-Wait-Distro-Start -Distro $general_defaults.main_distro
+$registeredDistro = (Get-RegisteredDistros | Where-Object { $_ -ieq $distroName }) | Select-Object -First 1
+
+if (-not $registeredDistro) {
+  Write-Host "Installing '$distroName'..."
+  Start-Process "wsl.exe" -ArgumentList "--install", "-d", $distroName -Wait
+  Write-Host "Waiting for distro to initialize..."
+  $retry = 0
+  while ($retry -lt 30) {
+    $registeredDistro = (Get-RegisteredDistros | Where-Object { $_ -ieq $distroName }) | Select-Object -First 1
+    if ($registeredDistro) { break }
+    Start-Sleep -m 500
+    $retry++
+  }
+  if (-not $registeredDistro) {
+    Write-Error "Distro '$distroName' failed to register."
+    exit 1
+  }
+  Write-Host "$distroName installed and registered."
+
+  # On Windows 11 (WSL build 22621+), default user is set interactively.
+  $currentUser = wsl -d $distroName -e whoami 2>$null
+  if ($currentUser -eq "root") {
+    Write-Host "$distroName: waiting for default user to be set..."
+    $waitRetry = 0
+    while ($waitRetry -lt 60) {
+      $checkUser = wsl -d $distroName -e whoami 2>$null
+      if ($checkUser -ne "root" -and $checkUser) { break }
+      Start-Sleep -m 1000
+      $waitRetry++
+    }
+    # Final check — if still root, prompt user to configure manually
+    $currentUser = wsl -d $distroName -e whoami 2>$null
+    if ($currentUser -eq "root") {
+      Write-Host "$distroName: default user not yet configured. Open WSL once to set it up:"
+      Write-Host "  wsl -d $distroName"
+      exit 0
+    }
+  }
+} else {
+  Write-Host ("'$distroName' is already registered as the default distro.")
+}
+
+# Set as default if not already (use modern syntax)
+wsl --set-default $distroName
+
+Wait-Distro-Start -Distro $distroName
 Ensure-TempDirectory-Populated `
-  -Distro $general_defaults.main_distro `
+  -Distro $distroName `
   -rootPath $general_defaults.root_path `
   -wslSharePath $general_defaults.wsl_share_path `
   -tmpDirectoryPath $general_defaults.tmp_directory `
   -scriptPathInitMainset $scriptPath_init_mainset
 
-$local_user = $(wsl -d Ubuntu echo ``whoami``)
-$local_user_groupid = $(wsl -d Ubuntu echo ``id -u $local_user``)
-$local_user_id = $(wsl -d Ubuntu echo ``getent group $local_user `| `cut `-d: `-f3``)
+# Get user info from the main distro
+$local_user = $(wsl -d $distroName -e whoami)
 
-wsl -d $general_defaults.main_distro -e bash "$($general_defaults.tmp_directory)/base_init.sh" "$($general_defaults.tmp_directory)"
+# Run base init script (idempotent — each step inside checks for existing state)
+wsl -d $distroName -e bash "$($general_defaults.tmp_directory)/base_init.sh" "$($general_defaults.tmp_directory)"
 
-if (Test-Path "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\wsl.conf"){Remove-Item -Path "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\wsl.conf"}
-Copy-item -Path $(Join-Path -Path $general_defaults.root_path -ChildPath "general\wsl\config\wsl.conf") -Destination "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\wsl.conf"
+# Remove old per-distro /etc/wsl.conf approach — now using %USERPROFILE%\.wslconfig globally
+# (The .wslconfig is already deployed by 1_wsl.ps1)
 
-wsl -d $($general_defaults.docker.distro_name) -e sed -i "/^\[network\]$/a hostname=$(hostname)-ubuntu" /etc/wsl.conf
-
-wsl --terminate $($general_defaults.main_distro)
-Wait-Distro-Start -Distro $general_defaults.main_distro
+wsl --terminate $distroName
+Wait-Distro-Start -Distro $distroName
 Ensure-TempDirectory-Populated `
-  -Distro $general_defaults.main_distro `
+  -Distro $distroName `
   -rootPath $general_defaults.root_path `
   -wslSharePath $general_defaults.wsl_share_path `
   -tmpDirectoryPath $general_defaults.tmp_directory `
   -scriptPathInitMainset $scriptPath_init_mainset
   
-# General Run steps
+# Run distro-specific setup scripts in order
 $files_copy = $(Get-ChildItem "$($scriptPath_init_mainset)/run_files/*.ps1" -File | Sort-Object -Property Name)
 foreach ( $file in $files_copy){
   Write-Host "Running $($file.Name)"
@@ -56,21 +92,4 @@ foreach ( $file in $files_copy){
   & $file.FullName 
 }
 
-# This is probably no longer needed or needs to be changed, because no longer having docker in own distro
-# Write-Host "Running Script user_docker_init.sh"
-# wsl -d $($general_defaults.main_distro) bash "$($general_defaults.tmp_directory)/user_docker_init.sh" $general_defaults.docker.groupid # "$($general_defaults.unix_sock)" "$($general_defaults.wsl_share)/$($general_defaults.docker.share_dir)" "$($general_defaults.docker.sock)"
-
 Write-Host "Base Setup Complete. Go forth!!!"
-Write-Host "Do not forget to finish setting up things like VS Code or other tools that were only installed."
-# Write-Host "Running VS Code restore"
-
-#ensures wslvs code is initialized
-# $scriptBlock_wsl = [Scriptblock]::Create("wsl -d $($general_defaults.main_distro) code")
-# Invoke-Command -ScriptBlock $scriptBlock_wsl
-
-# $vsbackup = $(Join-Path -Path $root_path_samples -ChildPath "general_programming_scripting\powershell\vsCode\main.ps1" | Resolve-Path)
-# if ( Test-Path $vsbackup ){
-#   & $vsbackup -isRestore $true -wsl_command $($general_defaults.main_distro) -skip_win $true
-# }
-
-# wsl -d $($general_defaults.main_distro) rm -Rf $($general_defaults.tmp_directory)
