@@ -85,10 +85,10 @@ if (Test-Path $templatePath) {
 
   if (-not (Test-Path $wslconfigPath)) {
     Write-Host "Creating .wslconfig from template..." -ForegroundColor Green
-    if (-not $SCRIPT_DRY_RUN) {
-      Copy-Item -Path $templatePath -Destination $wslconfigPath
-    } else {
+    if ($SCRIPT_DRY_RUN) {
       Write-Host "  [DRY RUN] Would create: $wslconfigPath" -ForegroundColor Magenta
+    } else {
+      Copy-Item -Path $templatePath -Destination $wslconfigPath
     }
   } elseif ($sectionsToMerge.Count -gt 0) {
     Write-Host "Merging .wslconfig (key-level comparison)..." -ForegroundColor Cyan

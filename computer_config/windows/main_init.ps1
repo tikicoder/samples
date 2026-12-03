@@ -102,7 +102,11 @@ if ((Test-Path $wslConfigPath) -and (-not $Memory) -and (-not $Processors) -and 
     $finalProcessors = if ($Processors) { $Processors } else { "-1" }
 
     Write-Host "`n[GENERATE] Creating .wslconfig (memory=${finalMemory}GB, swap=${finalSwap}GB, processors=$finalProcessors)" -ForegroundColor Cyan
-    New-WslConfigFromHost -WslConfigPath $wslConfigPath -MemoryGb $finalMemory -Processors $finalProcessors -SwapGb $finalSwap
+    if (-not $SCRIPT_DRY_RUN) {
+        New-WslConfigFromHost -WslConfigPath $wslConfigPath -MemoryGb $finalMemory -Processors $finalProcessors -SwapGb $finalSwap
+    } else {
+        Write-Host "  [DRY RUN] Would create: $wslConfigPath" -ForegroundColor Magenta
+    }
 
     # Apply user override if present (deferred — user manages overrides via wsl.config.user.json)
     # Merge-UserOverride is intentionally deferred — users can manually merge .config\wsl\wsl.config.user.json

@@ -78,7 +78,11 @@ Ensure-TempDirectory-Populated `
 $local_user = $(wsl -d $distroName -e whoami)
 
 # Run base init script (idempotent — each step inside checks for existing state)
-wsl -d $distroName -e bash "$($general_defaults.tmp_directory)/base_init.sh" "$($general_defaults.tmp_directory)"
+if ($SCRIPT_DRY_RUN) {
+  Write-Host "[DRY RUN] Would run: base_init.sh" -ForegroundColor Magenta
+} else {
+  wsl -d $distroName -e bash "$($general_defaults.tmp_directory)/base_init.sh" "$($general_defaults.tmp_directory)"
+}
 
 # --- Deploy /etc/wsl.conf (idempotent with key-level merge using shared helper) ---
 $wslConfPath = "/etc/wsl.conf"
