@@ -3,8 +3,7 @@ $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
 
 if(-not $is_admin_context ){
-  Write-Host "running as Admin"
-  start-process -verb runas -ArgumentList "-Command $($scriptPath_init)\$($MyInvocation.MyCommand.Name)" pwsh
+  Ensure-Admin -ScriptPath "$($scriptPath_init)\$($MyInvocation.MyCommand.Name)"
   exit
 }
 
