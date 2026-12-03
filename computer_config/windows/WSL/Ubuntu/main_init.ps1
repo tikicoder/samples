@@ -84,14 +84,12 @@ wsl -d $distroName -e bash "$($general_defaults.tmp_directory)/base_init.sh" "$(
 $wslConfPath = "/etc/wsl.conf"
 $templatePath = Join-Path $scriptPath_init_mainset "..\general\wsl\config\wsl.conf"
 
-# Check if wsl.conf exists in the distro and read it
+# Check if wsl.conf exists in the distro and read it using shared helper
+$tempWslConfPath = Join-Path $env:TEMP "wsl_conf_current"
 $currentWslConfContent = $(wsl -d $distroName -e cat "$wslConfPath" 2>$null)
 if ($currentWslConfContent) {
-  # Parse existing config using shared helper
-  $parsedCurrent = Parse-IniFile -FilePath (Join-Path $env:TEMP "wsl_conf_current") -AllowMissing $true
-  # Since wsl.conf is in the distro, we write it to a temp file on Windows side first
-  $tempWslConfPath = Join-Path $env:TEMP "wsl_conf_current"
-  wsl -d $distroName cat "$wslConfPath" | Out-File -FilePath $tempWslConfPath -Encoding utf8 -Force
+  # Write distro wsl.conf to temp file, then parse with shared helper
+  $currentWslConfContent | Out-File -FilePath $tempWslConfPath -Encoding utf8 -Force
   $parsedCurrent = Parse-IniFile -FilePath $tempWslConfPath -AllowMissing $true
   Remove-Item -Path $tempWslConfPath -Force -ErrorAction SilentlyContinue
 } else {
