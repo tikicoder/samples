@@ -1,5 +1,11 @@
 $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
 
+# Dry-run support: set env var SCRIPT_DRY_RUN=true to skip writes
+if ($env:SCRIPT_DRY_RUN) {
+    Write-Host "[DRY RUN] No changes will be written." -ForegroundColor Magenta
+}
+$SCRIPT_DRY_RUN = [bool]$env:SCRIPT_DRY_RUN
+
 . "$(Join-Path -Path $scriptPath_init_mainset -ChildPath "general\defaults.ps1")"
 
 # --- Distro registration check (idempotent) ---
@@ -280,9 +286,12 @@ $mergedContent = Merge-WslConf -TargetPath "$($general_defaults.wsl_share_path)\
 if (-not $mergedContent) {
   Write-Host "  ⏭ wsl.conf merge skipped (user opted out)" -ForegroundColor Yellow
 } else {
-  # Write merged content to distro
-  $mergedContent | wsl -d $distroName bash -c "cat > /etc/wsl.conf"
-  Write-Host "  ✅ /etc/wsl.conf updated successfully." -ForegroundColor Green
+  if ($SCRIPT_DRY_RUN) {
+    Write-Host "[DRY RUN] Would write merged /etc/wsl.conf" -ForegroundColor Magenta
+  } else {
+    $mergedContent | wsl -d $distroName bash -c "cat > /etc/wsl.conf"
+    Write-Host "  ✅ /etc/wsl.conf updated successfully." -ForegroundColor Green
+  }
 }
 
 wsl --terminate $distroName
@@ -295,11 +304,17 @@ Ensure-TempDirectory-Populated `
   -scriptPathInitMainset $scriptPath_init_mainset
   
 # Run distro-specific setup scripts in order
-$files_copy = $(Get-ChildItem "$($scriptPath_init_mainset)/run_files/*.ps1" -File | Sort-Object -Property Name)
-foreach ( $file in $files_copy){
-  Write-Host "Running $($file.Name)"
-  Unblock-File $file.FullName 
-  & $file.FullName 
+if (-not $SCRIPT_DRY_RUN) {
+  $files_copy = $(Get-ChildItem "$($scriptPath_init_mainset)/run_files/*.ps1" -File | Sort-Object -Property Name)
+  foreach ( $file in $files_copy){
+    Write-Host "Running $($file.Name)"
+    Unblock-File $file.FullName 
+    # Propagate SCRIPT_DRY_RUN to child scripts via environment variable
+    $env:SCRIPT_DRY_RUN = $SCRIPT_DRY_RUN
+    & $file.FullName 
+  }
+} else {
+  Write-Host "[DRY RUN] Would run distro-specific scripts" -ForegroundColor Magenta
 }
 
 Write-Host "Base Setup Complete. Go forth!!!"

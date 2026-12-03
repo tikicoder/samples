@@ -27,7 +27,9 @@ mkdir -p "${user_home}/.local/bin"
 source "${HOME}/.local/python/bin/activate" 
 
 tmp_directory=$1
-docker_groupid=$
+
+# Docker group ID for adding user to docker group
+docker_groupid=$(grep '^docker:' /etc/group | cut -d: -f3 || echo "")
 
 mkdir -p $tmp_directory
 pushd $tmp_directory
@@ -46,16 +48,19 @@ done;
 EOF
 fi
 
+# Allow GITHUB_USERNAME to be overridden (defaults to tikicoder)
+github_user="${GITHUB_USERNAME:-tikicoder}"
+
 if [ ! $(command -v "gh") ]; then
-  if [ $(grep -ic "alias ghtikiauth='gh auth switch -u tikicoder;gh auth setup-git'" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias ghtikiauth='gh auth switch -u tikicoder;gh auth setup-git'" >> "${user_aliases}"
+  if [ $(grep -ic "alias ghtikiauth='gh auth switch -u ${github_user};gh auth setup-git'" "${user_aliases}" ) -lt 1  ]; then
+    echo "alias ghtikiauth='gh auth switch -u ${github_user};gh auth setup-git'" >> "${user_aliases}"
     echo "alias gittikiauth=ghtikiauth" >> "${user_aliases}"
   fi
-  if [ $(grep -ic "alias ghtiki='gh auth switch -u tikicoder;gh auth setup-git;gh'" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias ghtiki='gh auth switch -u tikicoder;gh auth setup-git;gh'" >> "${user_aliases}"
+  if [ $(grep -ic "alias ghtiki='gh auth switch -u ${github_user};gh auth setup-git;gh'" "${user_aliases}" ) -lt 1  ]; then
+    echo "alias ghtiki='gh auth switch -u ${github_user};gh auth setup-git;gh'" >> "${user_aliases}"
   fi
-  if [ $(grep -ic "alias gittiki='gh auth switch -u tikicoder;gh auth setup-git;git'" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias gittiki='gh auth switch -u tikicoder;gh auth setup-git;git'" >> "${user_aliases}"
+  if [ $(grep -ic "alias gittiki='gh auth switch -u ${github_user};gh auth setup-git;git'" "${user_aliases}" ) -lt 1  ]; then
+    echo "alias gittiki='gh auth switch -u ${github_user};gh auth setup-git;git'" >> "${user_aliases}"
   fi
 fi
 

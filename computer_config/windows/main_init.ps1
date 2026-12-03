@@ -59,29 +59,6 @@ autoProxy=true
     Write-Host "Generated .wslconfig at: $WslConfigPath"
 }
 
-# --- Merge user override into .wslconfig ---
-function Merge-UserOverride {
-    param(
-        [string]$WslConfigPath
-    )
-
-    $overridePath = Join-Path (Get-ChildItem -Path $env:USERPROFILE).Parent.FullName ".config\wsl\wsl.config.user.json" 2>$null
-    # Use env:USERPROFILE directly since we're on Windows
-    $overridePath = Join-Path $env:USERPROFILE ".config\wsl\wsl.config.user.json"
-
-    if (Test-Path $overridePath) {
-        Write-Host "Found user override at: $overridePath"
-        $override = Get-Content $overridePath | ConvertFrom-Json
-        # Apply overrides to the main .wslconfig (merge [wsl2] section)
-        if ($override.PSObject.Properties.Name -contains 'wsl2') {
-            Write-Host "Applying user override..."
-            # For now, copy override content after the header but before/after existing config
-            # Simplest approach: use a simple merge (later can be enhanced)
-        }
-    } else {
-        Write-Host "No user override found at $overridePath"
-    }
-}
 
 Write-Host "=" * 60
 Write-Host "Computer Config Setup — $(Get-Date)"
@@ -127,8 +104,8 @@ if ((Test-Path $wslConfigPath) -and (-not $Memory) -and (-not $Processors) -and 
     Write-Host "`n[GENERATE] Creating .wslconfig (memory=${finalMemory}GB, swap=${finalSwap}GB, processors=$finalProcessors)" -ForegroundColor Cyan
     New-WslConfigFromHost -WslConfigPath $wslConfigPath -MemoryGb $finalMemory -Processors $finalProcessors -SwapGb $finalSwap
 
-    # Apply user override if present
-    Merge-UserOverride -WslConfigPath $wslConfigPath
+    # Apply user override if present (deferred — user manages overrides via wsl.config.user.json)
+    # Merge-UserOverride is intentionally deferred — users can manually merge .config\wsl\wsl.config.user.json
 }
 
 $run_files_dir = Join-Path -Path $scriptPath_init_mainset -ChildPath "run_files"

@@ -3,11 +3,13 @@ $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
 
 if(-not $is_admin_context ){
-  Write-Host "running as Admin"
-  start-process -verb runas -ArgumentList "-Command $($scriptPath_init)\$($MyInvocation.MyCommand.Name)" pwsh
+  Ensure-Admin -ScriptPath "$($scriptPath_init)\$($MyInvocation.MyCommand.Name)"
   exit
 }
 
+
+# Track apps managed by this script for targeted upgrades later
+$managed_apps = @()
 
 function install-app-winget(){
   param(
@@ -22,7 +24,12 @@ function install-app-winget(){
   }
 
   write-host "$app_name Installing"
-  winget install -e --id $app_name
+  winget install -e --id $app_name -s winget --accept-source-agreements --accept-package-agreements
+  if ($LASTEXITCODE -ne 0) {
+    Write-Warning "Failed to install $app_name (exit code: $LASTEXITCODE)"
+  } else {
+    $managed_apps += $app_name
+  }
 }
 
 function install-latest-dotnet(){
@@ -127,13 +134,23 @@ install-app-winget -app_name "Python.Python.3.13"
 
 install-app-winget -app_name "Microsoft.Bicep"
 
+# Install NuGet first (needed for PSGallery module installs below)
+powershell -Command "Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force"
+
+# Azure PowerShell modules (requires NuGet/PSGallery bootstrap)
 pwsh -Command "Install-Module -Name Az -Scope CurrentUser -Repository PSGallery -Force"
 pwsh -Command "Install-Module -Name PowerStig -Scope CurrentUser -Force"
 
-powershell -Command "Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force"
-powershell -Command "Install-Module -Name Az -Scope CurrentUser -Repository PSGallery -Force"
-
-winget upgrade --all
+# Only upgrade managed apps (not ALL installed packages, which is unexpected)
+if ($managed_apps.Count -gt 0) {
+    Write-Host "Upgrading managed apps (${managed_apps.Count} total)..."
+    foreach ($app in $managed_apps) {
+        winget upgrade -e --id $app -s winget --accept-source-agreements --accept-package-agreements 2>&1 | Out-Null
+    }
+    Write-Host "Managed apps upgrade complete."
+} else {
+    Write-Host "No managed apps to upgrade."
+}
 
 # Ensure WSL Extension is installed
 code --install-extension ms-vscode-remote.remote-wsl --force

@@ -19,50 +19,64 @@ function Update-FolderView() {
 write-host "Set folder view settings"
 Update-FolderView
 
-write-host "Enable Hyper-V"
-DISM /Online /Enable-Feature /All /FeatureName:Microsoft-Hyper-V /norestart
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "[DRY RUN] Skipping Hyper-V enable" -ForegroundColor Magenta
+} else {
+    $hvStatus = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -ErrorAction SilentlyContinue
+    if ($hvStatus.State -ne 'Enabled') {
+        Write-Host "Enabling Hyper-V (requires reboot)" -ForegroundColor Yellow
+        DISM /Online /Enable-Feature /All /FeatureName:Microsoft-Hyper-V /norestart
+    } else {
+        Write-Host "Hyper-V is already enabled" -ForegroundColor Gray
+    }
+}
 
-write-host "Enable IIS"
-dism /online /enable-feature /all `
-  /featurename:WCF-Services45 `
-  /featurename:WCF-TCP-PortSharing45 `
-  /featurename:IIS-WebServerRole `
-  /featurename:IIS-WebServer `
-  /featurename:IIS-CommonHttpFeatures `
-  /featurename:IIS-HttpErrors `
-  /featurename:IIS-HttpRedirect `
-  /featurename:IIS-ApplicationDevelopment `
-  /featurename:IIS-HealthAndDiagnostics `
-  /featurename:IIS-HttpLogging `
-  /featurename:IIS-Security `
-  /featurename:IIS-RequestFiltering `
-  /featurename:IIS-URLAuthorization `
-  /featurename:IIS-Performance `
-  /featurename:IIS-HttpCompressionDynamic `
-  /featurename:IIS-WebServerManagementTools `
-  /featurename:IIS-IIS6ManagementCompatibility `
-  /featurename:IIS-Metabase `
-  /featurename:IIS-StaticContent `
-  /featurename:IIS-DefaultDocument `
-  /featurename:IIS-DirectoryBrowsing `
-  /featurename:IIS-WebSockets `
-  /featurename:IIS-ASPNET `
-  /featurename:IIS-ASPNET45 `
-  /featurename:IIS-HttpCompressionStatic `
-  /featurename:IIS-ManagementConsole
+# Detect existing web server to avoid port conflicts
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "[DRY RUN] Skipping IIS enable" -ForegroundColor Magenta
+} else {
+    $hasIis = (Get-WebConfiguration property -Filter system.webServer -Location $null -ErrorAction SilentlyContinue) -or (Get-Service W3SVC -ErrorAction SilentlyContinue)
+    if ($hasIis) {
+        Write-Host "IIS roles already detected — skipping" -ForegroundColor Gray
+    } else {
+        write-host "Enable IIS"
+        dism /online /enable-feature /all `
+          /featurename:WCF-Services45 `
+          /featurename:WCF-TCP-PortSharing45 `
+          /featurename:IIS-WebServerRole `
+          /featurename:IIS-WebServer `
+          /featurename:IIS-CommonHttpFeatures `
+          /featurename:IIS-HttpErrors `
+          /featurename:IIS-HttpRedirect `
+          /featurename:IIS-ApplicationDevelopment `
+          /featurename:IIS-HealthAndDiagnostics `
+          /featurename:IIS-HttpLogging `
+          /featurename:IIS-Security `
+          /featurename:IIS-RequestFiltering `
+          /featurename:IIS-URLAuthorization `
+          /featurename:IIS-Performance `
+          /featurename:IIS-HttpCompressionDynamic `
+          /featurename:IIS-WebServerManagementTools `
+          /featurename:IIS-IIS6ManagementCompatibility `
+          /featurename:IIS-Metabase `
+          /featurename:IIS-StaticContent `
+          /featurename:IIS-DefaultDocument `
+          /featurename:IIS-DirectoryBrowsing `
+          /featurename:IIS-WebSockets `
+          /featurename:IIS-ASPNET `
+          /featurename:IIS-ASPNET45 `
+          /featurename:IIS-HttpCompressionStatic `
+          /featurename:IIS-ManagementConsole
+    }
+}
 
-Write-Host "Get Latest versions of Visual C++ Distro"
-Write-Host "https://learn.microsoft.com/en-US/cpp/windows/latest-supported-vc-redist?view=msvc-170"
-pause
+Write-Host "`nVisual C++ Redistributable: https://learn.microsoft.com/en-US/cpp/windows/latest-supported-vc-redist?view=msvc-170" -ForegroundColor Gray
+Write-Host "App Installer (winget): https://apps.microsoft.com/store/detail/app-installer/9NBLGGH4NNS1" -ForegroundColor Gray
+Write-Host "`nNext: running winget search dotnet..."
 
-Write-Host "\n\n"
-
-Write-Host "Please install App Installer (winget)"
-Write-Host "https://apps.microsoft.com/store/detail/app-installer/9NBLGGH4NNS1?hl=en-us&gl=us&rtc=1"
-Write-Host "GitHub"
-Write-Host "https://github.com/microsoft/winget-cli"
-pause
-
-Write-Host "Running winget search dotnet to ensure nothing needs to be configured"
-winget search --id Microsoft.dotnet
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "[DRY RUN] Would run: winget search --id Microsoft.dotnet" -ForegroundColor Magenta
+} else {
+    winget search --id Microsoft.dotnet
+}
 

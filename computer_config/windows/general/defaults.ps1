@@ -11,6 +11,23 @@ function validate-user-admin-context(){
   return $true
 }
 
+# Re-escalate to admin with the same script path (DRY helper — use in all entry-point scripts)
+function Ensure-Admin {
+  param(
+    [string]$ScriptPath,
+    [switch]$Quiet = $false
+  )
+
+  if ($is_admin_context) { return }
+
+  if (-not $Quiet) {
+    Write-Host "Elevating to Administrator..." -ForegroundColor Yellow
+  }
+
+  start-process -verb runas -ArgumentList "-Command $($ScriptPath)" pwsh | Out-Null
+  exit
+}
+
 $root_path_computer_config = Resolve-Path -Path $(Join-Path -Path $scriptPath_init_generalmain -ChildPath "../../")
 $root_path_samples =  Resolve-Path -Path $(Join-Path -Path $root_path_computer_config -ChildPath "../")
 $is_admin_context = validate-user-admin-context
@@ -25,31 +42,14 @@ function Get-Download-Remote-File()
       [string]$save_location
     )
 
-    $request  = [System.Net.WebRequest]::Create($url_remote_file)
-    $response = [System.Net.HttpWebResponse]$request.GetResponse()
-    
     try {
-      $dispositionHeader = $response.Headers['Content-Disposition']
-      $disposition = [System.Net.Mime.ContentDisposition]::new($dispositionHeader)
-      $file_save_name = $disposition.FileName
+        Write-Verbose "Downloading $url_remote_file to $save_location"
+        Invoke-WebRequest -Uri $url_remote_file -OutFile $save_location -UseBasicParsing -TimeoutSec 120
+        return (Get-Item $save_location).FullName
+    } catch {
+        Write-Error "Failed to download $url_remote_file : $_"
+        return $null
     }
-    catch {
-      $file_save_name = ""
-    }
-    
-    if ([string]::IsNullorWhitespace($file_save_name)){
-      $file_save_name = $response.ResponseUri.Segments[$response.ResponseUri.Segments.Length-1]
-    }
-
-    $filepath = Join-Path -Path $save_location -ChildPath $file_save_name
-    if (-not (Test-Path -Path $save_location)) {New-Item -ItemType Directory -Path $save_location}
-    if (Test-Path $filepath){Remove-Item -Force -Path $filepath}
-
-    $file = [System.IO.FileStream]::new($filepath, [System.IO.FileMode]::Create)
-    $response.GetResponseStream().CopyTo($file);
-    $file.Close()
-
-    return $filepath
 }
 
 function WaitUntilServices($searchString, $status)
