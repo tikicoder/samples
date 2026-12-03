@@ -1,11 +1,50 @@
 param(
+    [Parameter(HelpMessage = "Unregister the WSL distro and exit.")]
     [switch]$Reset,
+
+    [Parameter(HelpMessage = "Uninstall WSL and unregister all distros.")]
     [switch]$Clean,
+
+    [Parameter(HelpMessage = "Simulate changes without writing anything.")]
     [switch]$DryRun,
+
+    [Parameter(HelpMessage = "Override detected memory in GB (e.g., --Memory=16).")]
     [string]$Memory = "",
+
+    [Parameter(HelpMessage = "Override CPU processors (-1 = all cores).")]
     [string]$Processors = "",
+
+    [Parameter(HelpMessage = "Override swap size in GB (e.g., --Swap=8).")]
     [string]$Swap = ""
 )
+
+<#
+.SYNOPSIS
+    One-time computer setup: configures Windows + WSL for development.
+
+.DESCRIPTION
+    Orchestrates the full workstation provisioning pipeline:
+      1. Detects host resources and generates an optimized .wslconfig.
+      2. Enables Hyper-V and IIS (idempotent).
+      3. Runs run_files/*.ps1 sequentially (winget installs, PowerShell modules, WSL distro setup).
+         Each step uses its own $SCRIPT_DRY_RUN guard when -DryRun is passed.
+
+.EXAMPLE
+    # Full dry-run (zero disk changes)
+    .\main_init.ps1 -DryRun
+
+    # Full run with custom memory settings
+    .\main_init.ps1 -Memory 16 -Swap 8
+
+    # Reset mode — unregister the distro and exit
+    .\main_init.ps1 -Reset
+
+.NOTES
+    Must be run as Administrator.
+    WSL must already be installed for most features to work.
+    See https://aka.ms/wslstorepage if you have not installed it yet.
+#>
+
 
 $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
 $SCRIPT_DRY_RUN = $DryRun.IsPresent
