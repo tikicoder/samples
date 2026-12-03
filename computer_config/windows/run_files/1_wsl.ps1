@@ -67,6 +67,8 @@ if (-not $wslUpdateError) {
 }
 
 # --- Deploy .wslconfig with proper key-level merge (using shared INI parser) ---
+$wslconfigPath = Join-Path $HOME ".wslconfig"
+$templatePath  = Join-Path $scriptPath_init "..\general\wsl\config\.wslconfig"
 
 if (Test-Path $templatePath) {
   # Parse both files into structured data
