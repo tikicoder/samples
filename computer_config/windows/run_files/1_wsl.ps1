@@ -126,14 +126,14 @@ function Parse-WslConfig {
 # --- Write INI-style .wslconfig from structured hashtable, preserving comments ---
 function New-WslConfigFile {
   param(
-    [string]$TargetPath,
+    [string]$TemplatePath,
     [hashtable]$TemplateData,
     [hashtable]$CurrentData,
     [string[]]$SectionsToMerge = @('wsl2')
   )
 
-  $templateLines = Get-Content $TargetPath -ErrorAction SilentlyContinue
-  if (-not $templateLines) { throw "Template file not found at: $TargetPath" }
+  $templateLines = Get-Content $TemplatePath -ErrorAction SilentlyContinue
+  if (-not $templateLines) { throw "Template file not found at: $TemplatePath" }
 
   # Parse which keys the template actually has per section
   $templateKeysBySection = @{}
@@ -251,8 +251,8 @@ function New-WslConfigFile {
     [void]$outputLines.Add($line)
   }
 
-  # Write output
-  $outputLines -join "`n" | Out-File -FilePath $TargetPath -Encoding utf8
+  # Write merged result to user's actual .wslconfig (not the template)
+  $outputLines -join "`n" | Out-File -FilePath $wslconfigPath -Encoding utf8
   return $true
 }
 
@@ -275,19 +275,28 @@ if (Test-Path $templatePath) {
 
   if (-not (Test-Path $wslconfigPath)) {
     Write-Host "Creating .wslconfig from template..." -ForegroundColor Green
-    Copy-Item -Path $templatePath -Destination $wslconfigPath
+    if (-not $SCRIPT_DRY_RUN) {
+      Copy-Item -Path $templatePath -Destination $wslconfigPath
+    } else {
+      Write-Host "  [DRY RUN] Would create: $wslconfigPath" -ForegroundColor Magenta
+    }
   } elseif ($sectionsToMerge.Count -gt 0) {
     Write-Host "Merging .wslconfig (key-level comparison)..." -ForegroundColor Cyan
     $merged = New-WslConfigFile `
-      -TargetPath $templatePath `
+      -TemplatePath $templatePath `
       -TemplateData $templateData `
       -CurrentData $currentData `
-      -SectionsToMerge $sectionsToMerge
+      -SectionsToMerge $sectionsToMerge `
+      -DryRun $SCRIPT_DRY_RUN
 
     if (-not $merged) {
       Write-Host "  ⏭ User opted out of auto-config — skipping .wslconfig updates." -ForegroundColor Yellow
     } else {
-      Write-Host ".wslconfig merged successfully." -ForegroundColor Green
+      if ($SCRIPT_DRY_RUN) {
+        Write-Host "[DRY RUN] Would update: $wslconfigPath" -ForegroundColor Magenta
+      } else {
+        Write-Host ".wslconfig merged successfully." -ForegroundColor Green
+      }
     }
   } else {
     Write-Host ".wslconfig is up to date (no mergeable sections found in template)." -ForegroundColor Gray

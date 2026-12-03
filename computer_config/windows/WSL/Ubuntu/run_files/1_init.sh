@@ -85,43 +85,67 @@ sudo cp  ./wsl.conf /etc/wsl.conf
 sudo sh -c "echo \"/ /mnt/wsl/instances/Ubuntu none defaults,bind,X-mount.mkdir 0 0\" >> /etc/fstab"
 sudo mount -a
 
-# Ensure VSCode Extensions
 if [ ! -z "$(command -v code)" ]; then
+  # AI / Copilot
   code --install-extension github.copilot
   code --install-extension ms-azuretools.vscode-azure-github-copilot
+  code --install-extension github.copilot-chat
+
+  # Azure CLI
   code --install-extension ms-azuretools.vscode-azurecli
+
+  # .NET / C#
   code --install-extension ms-dotnettools.vscode-dotnet-pack
   code --install-extension ms-dotnettools.csharp
-  code --install-extension github.copilot-chat
-  code --install-extension ms-kubernetes-tools.vscode-kubernetes-tools
+
+  # AI Toolkit (formerly "AI Toolkit", now Foundry Toolkit)
   code --install-extension ms-windows-ai-studio.windows-ai-studio
+
+  # Python
   code --install-extension ms-python.python
-  code --install-extension ms-python.vscode-pylance
+  # vscode-pylance — removed: bundled into ms-python.python
+  # vscode-pytest    — removed: optional bundled component of ms-python.python
+
+  # ARM templates / IaC
   code --install-extension bencoleman.armview
+  # vscode-bicep     — removed: deprecated, use Bicep CLI or vscode-azureresourcegroups
+  code --install-extension hashicorp.terraform
+  code --install-extension redhat.vscode-yaml
+
+  # Kubernetes (legacy tools still maintained)
   code --install-extension ms-kubernetes-tools.vscode-aks-tools
+  # vscode-kubernetes-tools — removed: legacy, superseded by aka.kubernetes
+
+  # Remote / Containers
   code --install-extension ms-vscode-remote.remote-containers
   code --install-extension ms-vscode-remote.remote-ssh
-  code --install-extension ms-azuretools.vscode-bicep
-  code --install-extension hashicorp.terraform
+  # vscode-containers   — removed: deprecated, merged into remote-containers
+
+  # Security scanning
   code --install-extension github.vscode-codeql
-  code --install-extension ms-azuretools.vscode-containers
-  # Docker CLI only — no Docker Desktop extension needed (installed via apt)
+
+  # Language runtimes
   code --install-extension golang.go
+  code --install-extension ms-vscode.powershell
+
+  # Tools / utilities
   code --install-extension ms-vscode.hexeditor
   code --install-extension visualstudioexptteam.vscodeintellicode
   code --install-extension visualstudioexptteam.intellicode-api-usage-examples
+  # mermaid extension for Markdown docs (complements GraphViz)
+  code --install-extension bierner.markdown-mermaid
+
+  # Jupyter suite
   code --install-extension ms-toolsai.jupyter
   code --install-extension ms-toolsai.jupyter-keymaps
   code --install-extension ms-toolsai.jupyter-renderers
   code --install-extension ms-toolsai.vscode-jupyter-cell-tags
   code --install-extension ms-toolsai.vscode-jupyter-slideshow
-  code --install-extension ms-python.vscode-pylance
-  code --install-extension ms-python.vscode-pytest
-  code --install-extension ms-vscode.powershell
+
+  # Python tooling (optional)
   code --install-extension ms-python.pylint
   code --install-extension ms-python.black-formatter
   code --install-extension ms-python.vscode-python-envs
-  code --install-extension redhat.vscode-yaml
 fi
 
 echo "install normal zip/unzip"
@@ -165,6 +189,13 @@ sudo apt-get install -y powershell
 
 # look into asds
 # https://asdf-vm.com/
+
+# Guard: ensure ca-certificates, apt-transport-https, and curl are installed (also used by Docker below)
+for pkg in ca-certificates apt-transport-https curl; do
+  if ! dpkg -l "$pkg" &>/dev/null | grep -q "^ii"; then
+    sudo apt-get install -y "$pkg"
+  fi
+done
 
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
 if [ $(grep -ic "export NODE_EXTRA_CA_CERTS=" "${user_bash_file}" ) -lt 1  ]; then
@@ -279,10 +310,6 @@ if [ $nvm_version == "latest" ]; then
 fi
 
 curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install.sh" | bash
-
-echo "Ensure git installed"
-sudo apt install -y git
-
 
 echo "gh cli"
 # GitHub CLI
@@ -512,19 +539,23 @@ EOF
 # https://learn.microsoft.com/en-us/dotnet/core/install/linux-ubuntu
 
 sudo apt-get update;
-echo "dotNet LTS (currently .NET 6)"
-# Install dotNet LTS
- 
-  sudo apt-get install -y apt-transport-https && \
-  sudo apt-get install -y dotnet-sdk-6.0
 
-echo "dotNet 7"
-# Install dotNet SDK 7
-sudo apt-get install -y dotnet-sdk-7.0
-sudo apt-get install -y aspnetcore-runtime-7.0 dotnet-runtime-7.0
+echo "dotNet 8 (current LTS)"
+# .NET 6 expired Dec 2024 — no patches
+# .NET 7 expired May 2025 — no patches
+sudo apt-get install -y dotnet-sdk-8.0
+sudo apt-get install -y aspnetcore-runtime-8.0 dotnet-runtime-8.0
 
 # Installing ClojureCLR as a dotnet tool
 dotnet tool install --global Clojure.Main
 
 popd
+
+# --- Ollama alias (Windows host path) ---
+ollama_path="/mnt/c/Users/$USER/AppData/Local/Programs/Ollama/ollama.exe"
+if [ -f "$ollama_path" ] && ! grep -q "^alias ollama=" "${user_aliases}" 2>/dev/null; then
+  echo "" >> "${user_aliases}"
+  echo "alias ollama='${ollama_path}'" >> "${user_aliases}"
+  echo "Ollama alias added to ${user_aliases}"
+fi
 

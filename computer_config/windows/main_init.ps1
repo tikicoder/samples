@@ -1,12 +1,18 @@
 param(
     [switch]$Reset,
     [switch]$Clean,
+    [switch]$DryRun,
     [string]$Memory = "",
     [string]$Processors = "",
     [string]$Swap = ""
 )
 
 $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
+$SCRIPT_DRY_RUN = $DryRun.IsPresent
+
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "[DRY RUN] No changes will be written." -ForegroundColor Magenta
+}
 
 # --- Host resource detection ---
 function Get-HostResources {
@@ -133,7 +139,11 @@ pause
 
 foreach ( $file in $run_files){
   Write-Host "Running $($file.Name)"
-  & $file.FullName
+  if (-not $SCRIPT_DRY_RUN) {
+    & $file.FullName
+  } else {
+    Write-Host "  [DRY RUN] Skipped — would run: $($file.Name)" -ForegroundColor Magenta
+  }
 }
 
 Write-Host "`n[COMPLETE] Base Setup Complete. Go forth!!!" -ForegroundColor Green
