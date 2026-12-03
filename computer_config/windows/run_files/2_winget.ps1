@@ -123,7 +123,7 @@ pwsh -c {
 
 install-app-winget -app_name "Microsoft.AzureStorageExplorer"
 
-install-app-winget -app_name "Python.Python.3.11"
+install-app-winget -app_name "Python.Python.3.13"
 
 install-app-winget -app_name "Microsoft.Bicep"
 

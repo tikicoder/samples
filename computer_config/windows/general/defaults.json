@@ -3,7 +3,12 @@
   "supported_distros": [ "Ubuntu", "Debian", "Alpine" ],
   "tmp_directory": "/tmp/general_setup_temp",
   "wsl_share_path": "\\\\wsl.localhost",
-  "yq_version": "latest"
+  "yq_version": "latest",
+  "wsl_auto": {
+    "memory_gb": "auto_75_percent",
+    "swap_gb": "auto_25_percent_of_memory",
+    "processors": -1
+  }
 }
 
   

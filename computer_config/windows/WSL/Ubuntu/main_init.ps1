@@ -72,8 +72,218 @@ $local_user = $(wsl -d $distroName -e whoami)
 # Run base init script (idempotent — each step inside checks for existing state)
 wsl -d $distroName -e bash "$($general_defaults.tmp_directory)/base_init.sh" "$($general_defaults.tmp_directory)"
 
-# Remove old per-distro /etc/wsl.conf approach — now using %USERPROFILE%\.wslconfig globally
-# (The .wslconfig is already deployed by 1_wsl.ps1)
+# --- Parse INI-style wsl.conf into structured hashtable (same pattern as .wslconfig) ---
+function Parse-WslConf {
+  param(
+    [string]$FilePath,
+    [bool]$AllowMissing = $false
+  )
+
+  if (-not (Test-Path $FilePath) -and $AllowMissing) { return @{} }
+  if (-not (Test-Path $FilePath)) { return $null }
+
+  $content = Get-Content $FilePath -ErrorAction SilentlyContinue
+  if (-not $content) { return @{} }
+
+  $result = @{}
+  $currentSection = ""
+
+  foreach ($line in $content) {
+    $trimmed = $line.Trim()
+
+    # Skip empty lines and pure comments
+    if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
+
+    # Detect section header [section]
+    if ($trimmed -match '^\[(.+)\]$') {
+      $currentSection = $matches[1]
+      if (-not $result.ContainsKey($currentSection)) {
+        $result[$currentSection] = @{}
+      }
+      continue
+    }
+
+    # Parse key=value (handles both "=" and ":" separators)
+    if ($trimmed -match '^\s*(\S+)\s*[=:]\s*(.+)\s*$') {
+      $key = $matches[1].Trim()
+      $value = $matches[2].Trim()
+
+      if (-not [string]::IsNullOrWhiteSpace($currentSection)) {
+        if (-not $result.ContainsKey($currentSection)) {
+          $result[$currentSection] = @{}
+        }
+        # Preserve case-insensitive key lookup but store original casing
+        $existingKeys = $result[$currentSection].PSObject.Properties.Name
+        if ($existingKeys -contains $key) {
+          $result[$currentSection][$key] = $value  # Update existing
+        } else {
+          $result[$currentSection].Add($key, $value)
+        }
+      } else {
+        # Global key (no section)
+        if (-not $result.ContainsKey('__global__')) { $result['__global__'] = @{} }
+        $result['__global__'][$key] = $value
+      }
+    }
+  }
+
+  return $result
+}
+
+# --- Merge wsl.conf: add missing keys, update changed values, keep user overrides ---
+function Merge-WslConf {
+  param(
+    [string]$TargetPath,       # Path to /etc/wsl.conf inside the distro
+    [string]$TemplatePath,      # Path to template wsl.conf on Windows side
+    $CurrentData                # Parsed current data from the file
+  )
+
+  $templateContent = Get-Content $TemplatePath -ErrorAction SilentlyContinue
+  if (-not $templateContent) { throw "wsl.conf template not found at: $TemplatePath" }
+
+  $outputLines = New-Object System.Collections.ArrayList
+  $currentSection = ""
+  $inMergeableSection = @{}
+  $skipKeySection     = @{}   # per-item skips: { 'section' = @{ 'key' = $true } }
+  $skipSectionNames   = @()    # accumulated section names to skip
+
+  foreach ($line in $templateContent) {
+    $trimmed = $line.Trim()
+
+    # Check for user opt-out marker
+    if ($trimmed -match '^#.*AUTO_CONFIG\s*=\s*(MANUAL|OFF|DISABLED)\b', 'IgnoreCase') {
+      Write-Host "  ⏭ Skipping wsl.conf (user opted out via marker)" -ForegroundColor Yellow
+      return $false
+    }
+
+  # --- Section header: record it and check skip list ---
+    if ($trimmed -match '^\[(.+)\]$') {
+      $currentSection = $matches[1]
+      if (-not $CurrentData.ContainsKey($currentSection)) {
+        $inMergeableSection[$currentSection] = $false  # Not in current file
+      } else {
+        $inMergeableSection[$currentSection] = $true
+      }
+
+      # If this section was previously marked for skip, disable it regardless of marker position
+      if ($currentSection -iin $skipSectionNames) {
+        $inMergeableSection[$currentSection] = $false
+      }
+
+      [void]$outputLines.Add("[$currentSection]")
+      continue
+    }
+
+    # Check for per-item or per-section skip marker:
+    #   # SKIP_SECTION=<section>            → skip entire section
+    #   # SKIP_SECTION=<section>.<key>       → skip specific key in section
+    # Multiple markers are allowed and accumulate regardless of position.
+    if ($trimmed -match '^#\s*SKIP_SECTION\s*=\s*(\S+)\s*$', 'IgnoreCase') {
+      $skipTarget = $matches[1].Trim()
+      if ($skipTarget -contains '.') {
+        # Per-key skip: section.key
+        $parts = $skipTarget -split '\.'
+        $keySection = $parts[0].Trim()
+        $keyName    = $parts[1].Trim()
+        if (-not $skipKeySection.ContainsKey($keySection)) {
+          $skipKeySection[$keySection] = @{}
+        }
+        $skipKeySection[$keySection][$keyName] = $true
+        Write-Host "  ⏭ Skipped per-item: [$keySection] $keyName" -ForegroundColor DarkYellow
+      } else {
+        # Accumulate section names to skip (multiple SKIP_SECTION per section is safe)
+        $skipSectionNames += , $skipTarget
+        Write-Host "  ⏭ Skipping entire section: [$skipTarget]" -ForegroundColor Yellow
+      }
+      continue
+    }
+
+    # Skip empty lines and comments (preserve them as-is)
+    if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) {
+      [void]$outputLines.Add($line)
+      continue
+    }
+
+    # Parse key=value from template
+    if ($trimmed -match '^\s*(\S+)\s*[=:]\s*(.+)\s*$') {
+      $templateKey = $matches[1].Trim()
+      $templateValue = $matches[2].Trim()
+
+      if ($inMergeableSection.ContainsKey($currentSection) -and $inMergeableSection[$currentSection]) {
+        # Check for per-key skip: SKIP_SECTION=section.key
+        if (-not [string]::IsNullOrWhiteSpace($currentSection) -and $skipKeySection.ContainsKey($currentSection)) {
+          if ($skipKeySection[$currentSection].PSObject.Properties.Name | Where-Object { $_ -ieq $templateKey }) {
+            Write-Host "  ⏭ Skipping per-item skip: [$currentSection] $templateKey" -ForegroundColor DarkYellow
+            [void]$outputLines.Add($line)
+            continue
+          }
+        }
+
+        # Check if user has this key set to a different value
+        if (-not [string]::IsNullOrWhiteSpace($currentSection) -and $CurrentData.ContainsKey($currentSection)) {
+          $userValue = $null
+          $hasKey = $CurrentData[$currentSection].PSObject.Properties.Name | Where-Object { $_ -ieq $templateKey }
+          if ($hasKey) {
+            $userValue = $CurrentData[$currentSection][$hasKey]  # case-insensitive lookup via PSObject
+          }
+
+          if ($userValue -and $userValue -ne $templateValue) {
+            Write-Host "  🔄 Updating [$currentSection] $templateKey: '$templateValue' → '$userValue' (kept user value)" -ForegroundColor DarkYellow
+            [void]$outputLines.Add("  ${templateKey} = ${userValue}")
+            continue  # Don't replace — keep user's value
+          } elseif ($hasKey) {
+            # Same value — just output as-is (already handled by keeping the line)
+          } else {
+            # Key missing from user config — add it
+            Write-Host "  ➕ Adding [$currentSection] $templateKey = '$templateValue'" -ForegroundColor Green
+            [void]$outputLines.Add("  ${templateKey} = ${templateValue}")
+            continue
+          }
+        } else {
+          # No current data — template is source of truth
+        }
+      }
+    }
+
+    # Default: keep the original line
+    [void]$outputLines.Add($line)
+  }
+
+  return ($outputLines -join "`n")
+}
+
+# --- Deploy /etc/wsl.conf (idempotent with key-level merge) ---
+$wslConfPath = "/etc/wsl.conf"
+$templatePath = Join-Path $scriptPath_init_mainset "..\general\wsl\config\wsl.conf"
+
+# Check if wsl.conf exists in the distro and read it
+$currentWslConfContent = $(wsl -d $distroName -e cat "$wslConfPath" 2>$null)
+if ($currentWslConfContent) {
+  # Parse existing config
+  $parsedCurrent = New-Object System.Collections.Hashtable
+  foreach ($line in $currentWslConfContent.Split("`n")) {
+    $trimmed = $line.Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
+    if ($trimmed -match '^\[(.+)\]$') { $currentSection = $matches[1]; continue }
+    if ($trimmed -match '^\s*(\S+)\s*[=:]\s*(.+)\s*$') {
+      $parsedCurrent[$matches[1].Trim()] = @{ Section = $currentSection; Value = $matches[2].Trim() }
+    }
+  }
+} else {
+  # No existing wsl.conf — treat as fresh install
+  $parsedCurrent = @{}
+}
+
+# Merge template with current state
+$mergedContent = Merge-WslConf -TargetPath "$($general_defaults.wsl_share_path)\$distroName$($general_defaults.tmp_directory)/wsl.conf" -TemplatePath $templatePath -CurrentData $parsedCurrent
+
+if (-not $mergedContent) {
+  Write-Host "  ⏭ wsl.conf merge skipped (user opted out)" -ForegroundColor Yellow
+} else {
+  # Write merged content to distro
+  $mergedContent | wsl -d $distroName bash -c "cat > /etc/wsl.conf"
+  Write-Host "  ✅ /etc/wsl.conf updated successfully." -ForegroundColor Green
+}
 
 wsl --terminate $distroName
 Wait-Distro-Start -Distro $distroName

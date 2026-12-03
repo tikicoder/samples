@@ -5,6 +5,11 @@
 # Generated dynamically by main_init.ps1 based on your host's RAM and CPU.
 # Override any value by running: main_init.ps1 --memory=16 --processors=8
 
+# Skip options:
+#   # AUTO_CONFIG=MANUAL  → skip entire file
+#   # SKIP_SECTION=<sec>  → skip an entire section (e.g. wsl2, boot)
+#   # SKIP_SECTION=<sec>.<key>  → skip one key in a section (e.g. boot.systemd)
+
 [wsl2]
 memory=18GB
 swap=8GB
