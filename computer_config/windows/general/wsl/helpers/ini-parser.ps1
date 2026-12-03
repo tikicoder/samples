@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # Shared INI Parser for .wslconfig and wsl.conf
 # DRY helper — use in place of duplicated inline parsers.
 # Both .wslconfig (Windows) and wsl.conf (WSL /etc/) use the same INI format.
@@ -169,7 +169,7 @@ function Merge-IniFile {
                     }
 
                     if ($userValue -and $userValue -ne $value) {
-                        Write-Host "  🔄 Updating [$currentOutputSection] $key: '$value' → '$userValue' (kept user value)" -ForegroundColor DarkYellow
+                        Write-Host "  🔄 Updating [$currentOutputSection] `${key}: '$value' → '$userValue' (kept user value)" -ForegroundColor DarkYellow
                         [void]$outputLines.Add("  ${key} = ${userValue}")
                         continue
                     } elseif ($hasKey) {

@@ -1,4 +1,7 @@
 ﻿param(
+    [Parameter(HelpMessage = "Apply changes to the system.")]
+    [switch]$Apply,
+
     [Parameter(HelpMessage = "Display help message and exit.")]
     [switch]$Help,
 
@@ -8,16 +11,13 @@
     [Parameter(HelpMessage = "Uninstall WSL and unregister all distros.")]
     [switch]$Clean,
 
-    [Parameter(HelpMessage = "Simulate changes without writing anything.")]
-    [switch]$DryRun,
-
-    [Parameter(HelpMessage = "Override detected memory in GB (e.g., --Memory=16).")]
+    [Parameter(HelpMessage = "Override detected memory in GB (e.g., -Memory 16).")]
     [string]$Memory = "",
 
     [Parameter(HelpMessage = "Override CPU processors (-1 = all cores).")]
     [string]$Processors = "",
 
-    [Parameter(HelpMessage = "Override swap size in GB (e.g., --Swap=8).")]
+    [Parameter(HelpMessage = "Override swap size in GB (e.g., -Swap 8).")]
     [string]$Swap = ""
 )
 
@@ -30,11 +30,13 @@
       1. Detects host resources and generates an optimized .wslconfig.
       2. Enables Hyper-V and IIS (idempotent).
       3. Runs run_files/*.ps1 sequentially (winget installs, PowerShell modules, WSL distro setup).
-         Each step uses its own $SCRIPT_DRY_RUN guard when -DryRun is passed.
 
 .EXAMPLE
-    # Full dry-run (zero disk changes)
-    .\main_init.ps1 -DryRun
+    # Default: dry-run (no changes made)
+    .\main_init.ps1
+
+    # Apply all changes
+    .\main_init.ps1 -Apply
 
     # Full run with custom memory settings
     .\main_init.ps1 -Memory 16 -Swap 8
@@ -50,7 +52,11 @@
 
 
 $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
-$SCRIPT_DRY_RUN = $DryRun.IsPresent
+# Default is DryRun; only set to false when -Apply is passed
+$SCRIPT_DRY_RUN = -not $Apply.IsPresent
+
+# Pass dry-run flag as env var so all child scripts inherit it
+$env:SCRIPT_DRY_RUN = $SCRIPT_DRY_RUN.ToString()
 
 # Show help if requested
 if ($Help) {
@@ -63,8 +69,25 @@ $general_defaults = @{
     main_distro = "Ubuntu"
 }
 
-if ($SCRIPT_DRY_RUN) {
-    Write-Host "[DRY RUN] No changes will be written." -ForegroundColor Magenta
+# --- One-time admin elevation check ---
+function Test-IsAdmin {
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-IsAdmin)) {
+    if ($SCRIPT_DRY_RUN) {
+        Write-Host "[DRY RUN] Not running as Administrator — child scripts will show their intent summaries but skip actual actions." -ForegroundColor Magenta
+    } else {
+        Write-Host "`n[ADMIN] This script requires Administrator privileges.`n" -ForegroundColor Yellow
+        Write-Host "Re-launching as Administrator..." -ForegroundColor Cyan
+        Start-Sleep -Seconds 2
+        $arguments = "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Apply"
+        Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments
+        exit
+    }
+} else {
+    Write-Host "[ADMIN] Running as Administrator." -ForegroundColor Green
 }
 
 # --- Host resource detection ---
@@ -117,7 +140,7 @@ Write-Host ("=" * 60)
 Write-Host "Computer Config Setup — $(Get-Date)"
 Write-Host ("=" * 60)
 
-# --- Handle --reset and --clean flags ---
+# --- Handle -Reset and -Clean flags ---
 if ($Reset) {
     Write-Host "`n[RESET MODE] Unregistering distro..." -ForegroundColor Yellow
     wsl --unregister $general_defaults.main_distro 2>&1 | Out-Null
@@ -139,7 +162,7 @@ if ($Clean) {
 Write-Host "`n[DETECT] Host resources..." -ForegroundColor Cyan
 $hostResources = Get-HostResources
 Write-Host "  RAM: $($hostResources.RamGb)GB | Cores: $($hostResources.Cores)"
-Write-Host "  Suggested: memory=$($hostResources.SuggestedMemoryGb)GB, swap=$($hostResources.SuggestedSwapGb)GB"
+Write-Host "  Suggested: memory=$($hostResources.SuggestedMemoryMb)GB, swap=$($hostResources.SuggestedSwapGb)GB"
 
 # Determine wslconfig path
 $wslConfigPath = Join-Path $env:USERPROFILE ".wslconfig"
@@ -165,19 +188,11 @@ if ((Test-Path $wslConfigPath) -and (-not $Memory) -and (-not $Processors) -and 
     # Merge-UserOverride is intentionally deferred — users can manually merge .config\wsl\wsl.config.user.json
 }
 
+# --- Run each run file sequentially; each script prints its own intent summary and skips actual work when $SCRIPT_DRY_RUN is set ---
 $run_files_dir = Join-Path -Path $scriptPath_init_mainset -ChildPath "run_files"
-$run_files = Get-ChildItem "$($run_files_dir)/*.ps1" -File | Sort-Object -Property Name
-
-Write-host "`nIf you are running ZScaler Please disable it now to ensure no issues"
-pause
-
-foreach ($file in $run_files) {
-    Write-Host "Running $($file.Name)"
-    if (-not $SCRIPT_DRY_RUN) {
-        & $file.FullName
-    } else {
-        Write-Host "  [DRY RUN] Skipped — would run: $($file.Name)" -ForegroundColor Magenta
-    }
+foreach ($file in (Get-ChildItem "$($run_files_dir)/*.ps1" -File | Sort-Object -Property Name)) {
+    Write-Host "`n[$($file.BaseName)] Running $($file.Name)" -ForegroundColor Cyan
+    & $file.FullName
 }
 
-Write-Host "`n[COMPLETE] Base Setup Complete. Go forth!!!" -ForegroundColor Green
+Write-Host "`n[COMPLETE] Base Setup Complete." -ForegroundColor Green

@@ -1,135 +1,149 @@
-$scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
+﻿$scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
 # Source shared INI parser helper (DRY — replaces duplicate inline parsers)
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\wsl\helpers\ini-parser.ps1")"
 
+# --- Intent Summary (printed before admin check) ---
+Write-Host "`n[1_wsl] Actions:" -ForegroundColor Cyan
+$actions = @(
+    "Verify WSL is installed and registered",
+    "Update WSL to the latest version",
+    "Ensure WSL v2 is set as the default version",
+    "Deploy/update .wslconfig (memory, swap, CPU, networking)",
+    "Check for user override config at \$env:USERPROFILE\.config\wsl\wsl.config.user.json"
+)
+foreach ($a in $actions) {
+    Write-Host "  - $a"
+}
 
-if(-not $is_admin_context ){
-  Ensure-Admin -ScriptPath "$($scriptPath_init)\$($MyInvocation.MyCommand.Name)"
-  exit
+# Exit early in dry-run mode so no admin-required ops are attempted
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
+    exit 0
+}
+
+# --- Admin check (only needed when not in dry-run mode) ---
+if (-not $is_admin_context) {
+    Ensure-Admin -ScriptPath "$($scriptPath_init)\$($MyInvocation.MyCommand.Name)"
+    exit
 }
 
 # --- WSL feature detection and install (idempotent) ---
 function Test-WslInstalled {
-  try {
-    $status = wsl --status 2>&1
-    return ($LASTEXITCODE -eq 0)
-  } catch {
-    return $false
-  }
+    try {
+        $status = wsl --status 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
 }
 
 if (-not (Test-WslInstalled)) {
-  Write-Host "WSL is not installed. Install it via the Microsoft Store or run: wsl --install"
-  Write-Host "https://aka.ms/wslstorepage"
-  pause
-} else {
-  Write-Host "WSL is already installed."
-
-  # Check if any distro is registered
-  $distros = (wsl -l --quiet 2>$null)
-  if (-not $distros) {
-    Write-Host "No WSL distributions found. Run: wsl --install"
+    Write-Host "WSL is not installed. Install it via the Microsoft Store or run: wsl --install"
+    Write-Host "https://aka.ms/wslstorepage"
     pause
-  } else {
-    Write-Host ("Found WSL distros: {0}" -f ($distros -join ", "))
-    Write-Host "WSL is ready to use."
-  }
+} else {
+    Write-Host "WSL is already installed."
+
+    # Check if any distro is registered
+    $distros = (wsl -l --quiet 2>$null)
+    if (-not $distros) {
+        Write-Host "No WSL distributions found. Run: wsl --install"
+        pause
+    } else {
+        Write-Host ("Found WSL distros: {0}" -f ($distros -join ", "))
+        Write-Host "WSL is ready to use."
+    }
 }
 
 Write-Host "Ensuring latest WSL version..."
 wsl --update
 $wslUpdateError = $false
 if (-not $?) {
-  Write-Warning "Failed to update WSL — this may be normal on fresh installs."
-  $wslUpdateError = $true
+    Write-Warning "Failed to update WSL — this may be normal on fresh installs."
+    $wslUpdateError = $true
 }
 
 # --- Ensure WSLv2 is default (idempotent) ---
 Write-Host "Ensuring WSL v2 is the default..."
 if (-not $wslUpdateError) {
-  try {
-    $statusLines = wsl --status 2>&1
-    $versionLine = $statusLines | Where-Object { $_ -match "Default version:" }
-    if ($versionLine) {
-      $currentVersion = [int]::Parse(($versionLine -split ':')[1].Trim())
-      Write-Host ("Current WSL default version: {0}" -f $currentVersion)
-      if ($currentVersion -lt 2) {
-        wsl --set-default-version 2
-        Write-Host "Set default version to WSL v2."
-      } else {
-        Write-Host "WSL v2 is already the default."
-      }
+    try {
+        $statusLines = wsl --status 2>&1
+        $versionLine = $statusLines | Where-Object { $_ -match "Default version:" }
+        if ($versionLine) {
+            $currentVersion = [int]::Parse(($versionLine -split ':')[1].Trim())
+            Write-Host ("Current WSL default version: {0}" -f $currentVersion)
+            if ($currentVersion -lt 2) {
+                wsl --set-default-version 2
+                Write-Host "Set default version to WSL v2."
+            } else {
+                Write-Host "WSL v2 is already the default."
+            }
+        }
+    } catch {
+        Write-Warning "Could not determine WSL version. Manually ensure v2: wsl --set-default-version 2"
     }
-  } catch {
-    Write-Warning "Could not determine WSL version. Manually ensure v2: wsl --set-default-version 2"
-  }
 }
 
 # --- Deploy .wslconfig with proper key-level merge (using shared INI parser) ---
-
-if (Test-Path $templatePath) {
-  # Parse both files into structured data
-  $currentData = Parse-IniFile -FilePath $wslconfigPath -AllowMissing $true
-  $templateData = Parse-IniFile -FilePath $templatePath -AllowMissing $false
-
-  # Determine sections to merge from template
-  $sectionsToMerge = @()
-  foreach ($section in $templateData.Keys) {
-    if ($section -ne '__global__' -and $templateData[$section].PSObject.Properties.Count -gt 0) {
-      [void]$sectionsToMerge.Add($section)
-    }
-  }
-
-  if (-not (Test-Path $wslconfigPath)) {
-    Write-Host "Creating .wslconfig from template..." -ForegroundColor Green
-    if (-not $SCRIPT_DRY_RUN) {
-      Copy-Item -Path $templatePath -Destination $wslconfigPath
+if ($SCRIPT_DRY_RUN) {
+    if ((Test-Path $templatePath)) {
+        Write-Host "[DRY RUN] Would deploy/update: \$wslconfigPath from template \$templatePath" -ForegroundColor Magenta
     } else {
-      Write-Host "  [DRY RUN] Would create: $wslconfigPath" -ForegroundColor Magenta
+        Write-Host "[DRY RUN] Template not found at: \$templatePath — .wslconfig would not be deployed." -ForegroundColor Magenta
     }
-  } elseif ($sectionsToMerge.Count -gt 0) {
-    Write-Host "Merging .wslconfig (key-level comparison)..." -ForegroundColor Cyan
-    $merged = Merge-IniFile `
-      -TemplatePath $templatePath `
-      -TemplateData $templateData `
-      -CurrentData $currentData `
-      -SectionsToMerge $sectionsToMerge `
-      -OutputPath $wslconfigPath `
-      -DryRun:$SCRIPT_DRY_RUN
-
-    if (-not $merged) {
-      Write-Host "  ⏭ User opted out of auto-config — skipping .wslconfig updates." -ForegroundColor Yellow
-    } else {
-      if ($SCRIPT_DRY_RUN) {
-        Write-Host "[DRY RUN] Would update: $wslconfigPath" -ForegroundColor Magenta
-      } else {
-        Write-Host ".wslconfig merged successfully." -ForegroundColor Green
-      }
-    }
-  } else {
-    Write-Host ".wslconfig is up to date (no mergeable sections found in template)." -ForegroundColor Gray
-  }
 } else {
-  Write-Warning ".wslconfig template not found at: $templatePath"
+    if (Test-Path $templatePath) {
+        # Parse both files into structured data
+        $currentData = Parse-IniFile -FilePath $wslconfigPath -AllowMissing $true
+        $templateData = Parse-IniFile -FilePath $templatePath -AllowMissing $false
+
+        # Determine sections to merge from template
+        $sectionsToMerge = @()
+        foreach ($section in $templateData.Keys) {
+            if ($section -ne '__global__' -and $templateData[$section].PSObject.Properties.Count -gt 0) {
+                [void]$sectionsToMerge.Add($section)
+            }
+        }
+
+        if (-not (Test-Path $wslconfigPath)) {
+            Write-Host "Creating .wslconfig from template..." -ForegroundColor Green
+            Copy-Item -Path $templatePath -Destination $wslconfigPath
+        } elseif ($sectionsToMerge.Count -gt 0) {
+            Write-Host "Merging .wslconfig (key-level comparison)..." -ForegroundColor Cyan
+            $merged = Merge-IniFile `
+                -TemplatePath $templatePath `
+                -TemplateData $templateData `
+                -CurrentData $currentData `
+                -SectionsToMerge $sectionsToMerge `
+                -OutputPath $wslconfigPath `
+                -DryRun:$SCRIPT_DRY_RUN
+
+            if (-not $merged) {
+                Write-Host "  User opted out of auto-config — skipping .wslconfig updates." -ForegroundColor Yellow
+            } else {
+                Write-Host ".wslconfig merged successfully." -ForegroundColor Green
+            }
+        } else {
+            Write-Host ".wslconfig is up to date (no mergeable sections found in template)." -ForegroundColor Gray
+        }
+    } else {
+        Write-Warning ".wslconfig template not found at: $templatePath"
+    }
 }
 
 # --- Check for user override config ---
 $userOverridePath = Join-Path $env:USERPROFILE '.config\wsl\wsl.config.user.json'
 if (Test-Path $userOverridePath) {
-  Write-Host "`n[OVERRIDE] Found user override at: $userOverridePath" -ForegroundColor Cyan
-  try {
-    $override = Get-Content $userOverridePath | ConvertFrom-Json
-    if ($override.PSObject.Properties.Name -contains 'wsl2') {
-      Write-Host "  wsl2 section overrides detected — applying to .wslconfig..." -ForegroundColor Cyan
-      # Future: merge override values into the final .wslconfig
+    Write-Host "`n[OVERRIDE] Found user override at \$userOverridePath" -ForegroundColor Cyan
+    try {
+        $override = Get-Content $userOverridePath | ConvertFrom-Json
+        if ($override.PSObject.Properties.Name -contains 'wsl2') {
+            Write-Host "  wsl2 section overrides detected — applying to .wslconfig..." -ForegroundColor Cyan
+        }
+    } catch {
+        Write-Warning "Failed to parse user override: $_"
     }
-  } catch {
-    Write-Warning "Failed to parse user override: $_"
-  }
 } else {
-  Write-Host "[OVERRIDE] No user override config found at $userOverridePath (optional)" -ForegroundColor DarkGray
+    Write-Host "[OVERRIDE] No user override config found at \$userOverridePath (optional)" -ForegroundColor DarkGray
 }
-
-
-
