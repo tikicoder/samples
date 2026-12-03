@@ -49,6 +49,11 @@ param(
 $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
 $SCRIPT_DRY_RUN = $DryRun.IsPresent
 
+# Define defaults (mirrors general/defaults.json)
+$general_defaults = @{
+    main_distro = "Ubuntu"
+}
+
 if ($SCRIPT_DRY_RUN) {
     Write-Host "[DRY RUN] No changes will be written." -ForegroundColor Magenta
 }
@@ -99,9 +104,9 @@ autoProxy=true
 }
 
 
-Write-Host "=" * 60
+Write-Host ("=" * 60)
 Write-Host "Computer Config Setup — $(Get-Date)"
-Write-Host "=" * 60
+Write-Host ("=" * 60)
 
 # --- Handle --reset and --clean flags ---
 if ($Reset) {
