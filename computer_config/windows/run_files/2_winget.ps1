@@ -7,6 +7,12 @@ if(-not $is_admin_context ){
   exit
 }
 
+# Dry-run: skip all winget installs and upgrades (already handled by callers for other files)
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "[DRY RUN] Skipping all winget installs and upgrades" -ForegroundColor Magenta
+    exit
+}
+
 
 # Track apps managed by this script for targeted upgrades later
 $managed_apps = @()
