@@ -1,4 +1,7 @@
 ﻿param(
+    [Parameter(HelpMessage = "Display help message and exit.")]
+    [switch]$Help,
+
     [Parameter(HelpMessage = "Unregister the WSL distro and exit.")]
     [switch]$Reset,
 
@@ -48,6 +51,12 @@
 
 $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
 $SCRIPT_DRY_RUN = $DryRun.IsPresent
+
+# Show help if requested
+if ($Help) {
+    Get-Help $MyInvocation.MyCommand.Definition -Detailed
+    exit 0
+}
 
 # Define defaults (mirrors general/defaults.json)
 $general_defaults = @{
