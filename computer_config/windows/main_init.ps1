@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(HelpMessage = "Unregister the WSL distro and exit.")]
     [switch]$Reset,
 
@@ -162,13 +162,13 @@ $run_files = Get-ChildItem "$($run_files_dir)/*.ps1" -File | Sort-Object -Proper
 Write-host "`nIf you are running ZScaler Please disable it now to ensure no issues"
 pause
 
-foreach ( $file in $run_files){
-  Write-Host "Running $($file.Name)"
-  if (-not $SCRIPT_DRY_RUN) {
-    & $file.FullName
-  } else {
-    Write-Host "  [DRY RUN] Skipped — would run: $($file.Name)" -ForegroundColor Magenta
-  }
+foreach ($file in $run_files) {
+    Write-Host "Running $($file.Name)"
+    if (-not $SCRIPT_DRY_RUN) {
+        & $file.FullName
+    } else {
+        Write-Host "  [DRY RUN] Skipped — would run: $($file.Name)" -ForegroundColor Magenta
+    }
 }
 
 Write-Host "`n[COMPLETE] Base Setup Complete. Go forth!!!" -ForegroundColor Green
