@@ -1,10 +1,19 @@
+param(
+    [switch]$Apply
+)
+
 $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
 
-# Dry-run support: set env var SCRIPT_DRY_RUN=true to skip writes
-if ($env:SCRIPT_DRY_RUN) {
+# Default is dry-run. Set -Apply to actually make changes.
+if ($Apply.IsPresent) {
+    $SCRIPT_DRY_RUN = $false  # apply mode via explicit switch
+} else {
+    $SCRIPT_DRY_RUN = $true   # dry-run by default (safe)
     Write-Host "[DRY RUN] No changes will be written." -ForegroundColor Magenta
 }
-$SCRIPT_DRY_RUN = [bool]$env:SCRIPT_DRY_RUN
+
+# Propagate to child shell scripts (override if they want to opt out of their own default)
+$env:SCRIPT_DRY_RUN = ($SCRIPT_DRY_RUN).ToString()
 
 . "$(Join-Path -Path $scriptPath_init_mainset -ChildPath "general\defaults.ps1")"
 # Source shared INI parser helper (DRY — replaces duplicate inline parsers)
