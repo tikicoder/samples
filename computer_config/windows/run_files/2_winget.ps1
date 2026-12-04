@@ -19,6 +19,21 @@ function Get-WinGetInstalledIds {
     }
 }
 
+# --- Detect installed package scope (System or User) so winget operations match ---
+function Get-WinGetPackageScope {
+    param([string]$Id)
+    try {
+        # --scope any returns both user and system installs, includes [User] or [System] tag
+        $lines = & winget list --id $Id --scope any 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not $lines) { return 'any' }
+        foreach ($line in $lines) {
+            if ($line -match '\[User\]') { return 'user' }
+            if ($line -match '\[System\]') { return 'system' }
+        }
+    } catch {}
+    return 'any' # fall back to let winget decide
+}
+
 $script:_installed = Get-WinGetInstalledIds
 
 # --- Intent Summary (printed after detection, before admin check) ---
@@ -179,12 +194,12 @@ $managed_apps = @()
 function install-app-winget() {
     param([string]$app_name)
     write-host "Installing - $($app_name)"
-    if ([string]::IsNullOrWhiteSpace($($(winget upgrade -e --id $app_name).trim().tolower() -match "no installed package found"))) {
+    if ([string]::IsNullOrWhiteSpace($($(winget upgrade -e --id $app_name --scope user).trim().tolower() -match "no installed package found"))) {
         write-host "$app_name already installed"
         return
     }
     write-host "$app_name Installing"
-    winget install -e --id $app_name -s winget --accept-source-agreements --accept-package-agreements
+    winget install -e --id $app_name -s winget --accept-source-agreements --accept-package-agreements --scope user
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Failed to install $app_name (exit code: $LASTEXITCODE)"
     } else {
@@ -278,7 +293,7 @@ pwsh -Command "Install-Module -Name PowerStig -Scope CurrentUser -Force"
 if ($managed_apps.Count -gt 0) {
     Write-Host "Upgrading managed apps (${managed_apps.Count} total)..."
     foreach ($app in $managed_apps) {
-        winget upgrade -e --id $app -s winget --accept-source-agreements --accept-package-agreements 2>&1 | Out-Null
+        winget upgrade -e --id $app -s winget --accept-source-agreements --accept-package-agreements --scope user 2>&1 | Out-Null
     }
     Write-Host "Managed apps upgrade complete."
 } else {
