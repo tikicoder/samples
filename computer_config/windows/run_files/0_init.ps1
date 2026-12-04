@@ -6,7 +6,6 @@ Write-Host "`n[0_init] Actions:" -ForegroundColor Cyan
 $osInfo = Get-CimInstance Win32_OperatingSystem | Select-Object -ExpandProperty Caption
 $isHome = ($osInfo -match 'Home')
 $actions = @(
-    "Set folder view options (show hidden files, show file extensions)"
 )
 if (-not $isHome) {
     $actions += "Enable Hyper-V"

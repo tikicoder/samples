@@ -69,27 +69,116 @@ $general_defaults = @{
     main_distro = "Ubuntu"
 }
 
-# --- One-time admin elevation check ---
-function Test-IsAdmin {
-    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+# --- Ensure pwsh (PowerShell 7+) is available — install and re-launch if missing ---
+function Test-PwshAvailable {
+    return $null -ne (Get-Command pwsh -ErrorAction SilentlyContinue)
 }
 
-if (-not (Test-IsAdmin)) {
+function Install-PwshAndRelaunch {
     if ($SCRIPT_DRY_RUN) {
-        Write-Host "[DRY RUN] Not running as Administrator — child scripts will show their intent summaries but skip actual actions." -ForegroundColor Magenta
+        Write-Host "`n[POWERSHELL] pwsh not detected — would install via winget and re-launch under pwsh." -ForegroundColor Magenta
+        Write-Host "[DRY RUN] Continuing with current shell (powershell.exe)." -ForegroundColor Gray
+        return $false # can't re-launch in dry-run, just warn and continue
+    }
+
+    Write-Host "`n[POWERSHELL] PowerShell 7+ (pwsh) not found — installing via winget..." -ForegroundColor Yellow
+    Write-Host "The rest of this setup requires pwsh. Waiting for installation to complete..." -ForegroundColor Gray
+
+    $result = & winget install --id Microsoft.PowerShell --source winget --accept-source-agreements --accept-package-agreements 2>&1
+    if ($LASTEXITCODE -ne 0 -and -not (Test-PwshAvailable)) {
+        Write-Host "`n[POWERSHELL] Winget install failed and pwsh is still not available." -ForegroundColor Red
+        Write-Host "Please install PowerShell 7+ manually: https://aka.ms/pwsh"
+        Write-Host "Then re-run this script under pwsh (not powershell.exe)." -ForegroundColor Yellow
+        exit 1
+    }
+
+    # Small delay to let winget finalize
+    Start-Sleep -Seconds 2
+
+    # Verify it's now available
+    if (-not (Test-PwshAvailable)) {
+        Write-Host "`n[POWERSHELL] pwsh still not detected after winget install." -ForegroundColor Red
+        exit 1
+    }
+
+    Write-Host "`n[POWERSHELL] Relaunching under pwsh..." -ForegroundColor Cyan
+    $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Apply')
+    if ($Memory) { $args += '-Memory', $Memory }
+    if ($Processors) { $args += '-Processors', $Processors }
+    if ($Swap) { $args += '-Swap', $Swap }
+
+    Start-Process pwsh -Verb RunAs -ArgumentList $args -Wait
+    exit 0
+}
+
+# --- Skip all host-switching checks in dry-run mode — just run as-is ---
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "[DRY RUN] Not running as Administrator — child scripts will show their intent summaries but skip actual actions." -ForegroundColor Magenta
+} else {
+    # Detect PowerShell version and ensure pwsh before proceeding with admin check
+    $pwshAvailable = Test-PwshAvailable
+    $isPwshHost = $PSVersionTable.PSVersion.Major -ge 7
+
+    if ($isPwshHost) {
+        Write-Host "[POWERSHELL] Running under pwsh v$($PSVersionTable.PSVersion.Major)." -ForegroundColor Green
+    } elseif ($pwshAvailable) {
+        # Running in PS 5.1 but pwsh is available — re-launch for consistency
+        Write-Host "`n[POWERSHELL] Detected PowerShell 5.1 host — relaunching under pwsh..." -ForegroundColor Yellow
+        $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Apply')
+        if ($Memory) { $args += '-Memory', $Memory }
+        if ($Processors) { $args += '-Processors', $Processors }
+        if ($Swap) { $args += '-Swap', $Swap }
+
+        Write-Host "Please wait..." -ForegroundColor Gray
+        Start-Sleep -Seconds 1
+        Start-Process pwsh -Verb RunAs -ArgumentList $args -Wait
+        exit 0
     } else {
+        # No pwsh at all — install it first, then re-launch
+        Write-Host "`n[POWERSHELL] PowerShell 7+ (pwsh) not found — installing via winget..." -ForegroundColor Yellow
+        Write-Host "The rest of this setup requires pwsh. Waiting for installation to complete..." -ForegroundColor Gray
+
+        $result = & winget install --id Microsoft.PowerShell --source winget --accept-source-agreements --accept-package-agreements 2>&1
+        if ($LASTEXITCODE -ne 0 -and -not (Test-PwshAvailable)) {
+            Write-Host "`n[POWERSHELL] Winget install failed and pwsh is still not available." -ForegroundColor Red
+            Write-Host "Please install PowerShell 7+ manually: https://aka.ms/pwsh"
+            exit 1
+        }
+
+        Start-Sleep -Seconds 2
+
+        if (-not (Test-PwshAvailable)) {
+            Write-Host "`n[POWERSHELL] pwsh still not detected after winget install." -ForegroundColor Red
+            exit 1
+        }
+
+        Write-Host "`n[POWERSHELL] Relaunching under pwsh..." -ForegroundColor Cyan
+        $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Apply')
+        if ($Memory) { $args += '-Memory', $Memory }
+        if ($Processors) { $args += '-Processors', $Processors }
+        if ($Swap) { $args += '-Swap', $Swap }
+
+        Start-Process pwsh -Verb RunAs -ArgumentList $args -Wait
+        exit 0
+    }
+
+    # --- One-time admin elevation check ---
+    function Test-IsAdmin {
+        $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+
+    if (-not (Test-IsAdmin)) {
         Write-Host "`n[ADMIN] This script requires Administrator privileges.`n" -ForegroundColor Yellow
         Write-Host "Re-launching as Administrator..." -ForegroundColor Cyan
         Start-Sleep -Seconds 2
         $arguments = "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Apply"
-        $elevatedShell = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }; Write-Verbose ("Using PowerShell: `$elevatedShell") -ForegroundColor DarkGray; Start-Process $elevatedShell -Verb RunAs -ArgumentList $arguments
+        Start-Process pwsh -Verb RunAs -ArgumentList $arguments
         exit
+    } else {
+        Write-Host "[ADMIN] Running as Administrator." -ForegroundColor Green
     }
-} else {
-    Write-Host "[ADMIN] Running as Administrator." -ForegroundColor Green
 }
-
 # --- Host resource detection ---
 function Get-HostResources {
     $ram_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
@@ -198,11 +287,32 @@ if ((Test-Path $wslConfigPath) -and (-not $Memory) -and (-not $Processors) -and 
     # Merge-UserOverride is intentionally deferred — users can manually merge .config\wsl\wsl.config.user.json
 }
 
-# --- Run each run file sequentially; each script prints its own intent summary and skips actual work when $SCRIPT_DRY_RUN is set ---
+# --- Run each run file sequentially; track failures but continue the chain ---
 $run_files_dir = Join-Path -Path $scriptPath_init_mainset -ChildPath "run_files"
+$all_results = @{}
 foreach ($file in (Get-ChildItem "$($run_files_dir)/*.ps1" -File | Sort-Object -Property Name)) {
-    Write-Host "`n[$($file.BaseName)] Running $($file.Name)" -ForegroundColor Cyan
-    & $file.FullName
+    $name = $file.BaseName
+    Write-Host "`n[$name] Running $($file.Name)" -ForegroundColor Cyan
+    try {
+        & $file.FullName
+        $exitCode = if ($?) { 0 } else { $LASTEXITCODE }
+        if ($exitCode -eq 0 -or $SCRIPT_DRY_RUN) {
+            Write-Host "[$name] Completed." -ForegroundColor Green
+        } else {
+            Write-Host "[$name] Non-zero exit code: $exitCode" -ForegroundColor Yellow
+        }
+        $all_results[$name] = $true
+    } catch {
+        Write-Host "[$name] FAILED — $_" -ForegroundColor Red
+        $all_results[$name] = $false
+    }
 }
 
-Write-Host "`n[COMPLETE] Base Setup Complete." -ForegroundColor Green
+# Final summary
+$failed = @($all_results.GetEnumerator() | Where-Object { -not $_.Value }).Name
+if ($failed.Count -gt 0) {
+    Write-Host "`n[WARNING] $($failed.Count) step(s) failed:" -ForegroundColor Yellow
+    foreach ($f in $failed) { Write-Host "  - $f" -ForegroundColor Red }
+} else {
+    Write-Host "`n[COMPLETE] All steps completed successfully." -ForegroundColor Green
+}

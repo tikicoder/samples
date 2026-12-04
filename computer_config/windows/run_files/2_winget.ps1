@@ -1,49 +1,164 @@
 ﻿$scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
 
-# --- Intent Summary (printed before admin check) ---
-Write-Host "`n[2_winget] Actions:" -ForegroundColor Cyan
-$applications = @(
-    "Microsoft.dotNetFramework",
-    ".NET SDK/LTS (auto-detect latest)",
-    "Notepad++.Notepad++",
-    "7zip.7zip",
-    "WiresharkFoundation.Wireshark",
-    "PuTTY.PuTTY",
-    "Microsoft.VisualStudioCode",
-    "Microsoft.PowerShell",
-    "Microsoft.Edge",
-    "Microsoft.WindowsTerminal",
-    "IrfanSkiljan.IrfanView",
-    "BlenderFoundation.Blender",
-    "Kubernetes.kubectl",
-    "Microsoft.Azure.Kubelogin",
-    "OBSProject.OBSStudio",
-    "Google.Chrome",
-    "Mozilla.Firefox.DeveloperEdition",
-    "SlackTechnologies.Slack",
-    "Postman.Postman",
-    "Microsoft.AzureCLI",
-    "Microsoft.AzureStorageExplorer",
-    "Python.Python.3.13",
-    "Microsoft.Bicep"
-)
-Write-Host "  Install via winget:" -ForegroundColor Gray
-foreach ($app in $applications) {
-    Write-Host "    - $app" -ForegroundColor Gray
+# --- Live package detection (no admin required) ---
+function Get-WinGetInstalledIds {
+    try {
+        $lines = & winget list --id 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not $lines) { return @{} }
+        $installed = @{}
+        foreach ($line in $lines) {
+            if ($line -match '^--' -or [string]::IsNullOrWhiteSpace($line.Trim())) { continue }
+            $ids = $line.Split("`t")[0].Trim()
+            if (-not [string]::IsNullOrWhiteSpace($ids)) { $installed[$ids] = $true }
+        }
+        return $installed
+    } catch {
+        Write-Host "  [WARN] Could not query winget installed list — showing all packages." -ForegroundColor Yellow
+        return @{} # Fall back: show everything
+    }
 }
 
-$actions = @(
-    "Install NuGet package provider (prerequisite)",
-    "Install Azure PowerShell modules (Az, PowerStig)",
-    "Upgrade all managed apps",
+$script:_installed = Get-WinGetInstalledIds
+
+# --- Intent Summary (printed after detection, before admin check) ---
+Write-Host "`n[2_winget] Actions:" -ForegroundColor Cyan
+
+# Package groups — shown as section headers with indented packages beneath each.
+# Only displayed if they have at least one package NOT already installed.
+$pkg_groups = @(
+    @{
+        Label   = ".NET / Runtimes"
+        Packages = @(
+            @{ Id = "Microsoft.dotNetFramework"; Note = "" },
+            @{ Id = "(auto-detect .NET SDK/LTS)"; Note = "" }
+        )
+    },
+    @{
+        Label   = "Editors / IDEs (2)"
+        Packages = @(
+            @{ Id = "Notepad++.Notepad++"; Note = "Text editor" },
+            @{ Id = "Microsoft.VisualStudioCode"; Note = "Code editor" }
+        )
+    },
+    @{
+        Label   = "Utilities (4)"
+        Packages = @(
+            @{ Id = "7zip.7zip"; Note = "Archive tool" },
+            @{ Id = "IrfanSkiljan.IrfanView"; Note = "Image viewer" },
+            @{ Id = "Kubernetes.kubectl"; Note = "CLI" },
+            @{ Id = "Microsoft.Bicep"; Note = "Bicep CLI" }
+        )
+    },
+    @{
+        Label   = "Network / Security (2)"
+        Packages = @(
+            @{ Id = "WiresharkFoundation.Wireshark"; Note = "Network analyzer" },
+            @{ Id = "PuTTY.PuTTY"; Note = "SSH client" }
+        )
+    },
+    @{
+        Label   = "Browsers (3)"
+        Packages = @(
+            @{ Id = "Microsoft.Edge"; Note = "Default browser" },
+            @{ Id = "Google.Chrome"; Note = "Alternate browser" },
+            @{ Id = "Mozilla.Firefox.DeveloperEdition"; Note = "Dev browser" }
+        )
+    },
+    @{
+        Label   = "Terminal (1)"
+        Packages = @(
+            @{ Id = "Microsoft.WindowsTerminal"; Note = "Modern terminal" }
+        )
+    },
+    @{
+        Label   = "Azure / DevOps (5)"
+        Packages = @(
+            @{ Id = "Microsoft.Azure.Kubelogin"; Note = "K8s auth CLI" },
+            @{ Id = "Microsoft.AzureCLI"; Note = "Azure CLI" },
+            @{ Id = "Microsoft.AzureStorageExplorer"; Note = "GUI explorer" },
+            @{ Id = "Postman.Postman"; Note = "API client" },
+            @{ Id = "SlackTechnologies.Slack"; Note = "Chat client" }
+        )
+    },
+    @{
+        Label   = "Media / Design (2)"
+        Packages = @(
+            @{ Id = "OBSProject.OBSStudio"; Note = "Streaming/recording" },
+            @{ Id = "BlenderFoundation.Blender"; Note = "3D modeling" }
+        )
+    },
+    @{
+        Label   = "Language (1)"
+        Packages = @(
+            @{ Id = "Python.Python.3.13"; Note = "LTS runtime" }
+        )
+    }
+)
+
+# --- Render only pending (not-installed) packages, skip empty categories ---
+$pendingTotal = 0
+$globalInstalledTotal = 0
+
+foreach ($g in $pkg_groups) {
+    # First pass: check if this group has any pending items
+    $hasPending = $false
+    foreach ($p in $g.Packages) {
+        if (-not $script:_installed.ContainsKey($p.Id)) { $hasPending = $true; break }
+    }
+    if (-not $hasPending) { continue } # skip empty categories
+
+    # Count installed in this group before printing
+    $gInstalled = 0
+    foreach ($p in $g.Packages) {
+        if ($script:_installed.ContainsKey($p.Id)) { $gInstalled++ }
+    }
+    $gTotal     = $g.Packages.Count
+    $globalInstalledTotal += $gInstalled
+
+    # Clean label: strip "(N)" suffix from the original label
+    $cleanLabel = [regex]::Replace($g.Label, '\s*\(\d+\)\s*$', '')
+
+    Write-Host "    $($cleanLabel):" -ForegroundColor Cyan
+
+    foreach ($p in $g.Packages) {
+        if ($script:_installed.ContainsKey($p.Id)) {
+            # Already installed — dark text with indicator
+            if ([string]::IsNullOrWhiteSpace($p.Note)) {
+                Write-Host "      - $($p.Id)" -ForegroundColor DarkGreen
+            } else {
+                Write-Host "      - $($p.Id)`t# $($p.Note) [already installed]" -ForegroundColor DarkGray
+            }
+        } else {
+            # Pending install — bright text (white or gray if note present)
+            if ([string]::IsNullOrWhiteSpace($p.Note)) {
+                Write-Host "      - $($p.Id)" -ForegroundColor White
+            } else {
+                Write-Host "      - $($p.Id)`t# $($p.Note)" -ForegroundColor Gray
+            }
+            $pendingTotal++
+        }
+    }
+
+    if ($gInstalled -gt 0) {
+        Write-Host "      [already installed: $gInstalled / $gTotal]" -ForegroundColor DarkGray
+    }
+}
+
+Write-Host "`n  Total packages pending install: $($pendingTotal) of $($globalInstalledTotal + $pendingTotal)" -ForegroundColor Yellow
+
+# Additional non-winget actions
+Write-Host "`n  Additional:" -ForegroundColor Gray
+$extras = @(
+    "Install NuGet package provider",
+    "Install Az + PowerStig PowerShell modules",
+    "Upgrade managed winget apps",
     "Install VS Code Remote-WSL extension",
     "Refresh environment PATH variables",
     "Run VS Code widgets restore script"
 )
-Write-Host "`n  Additional:" -ForegroundColor Gray
-foreach ($a in $actions) {
-    Write-Host "    - $a" -ForegroundColor Gray
+foreach ($e in $extras) {
+    Write-Host "    - $e" -ForegroundColor DarkGray
 }
 
 # Exit early in dry-run mode so no admin-required ops are attempted

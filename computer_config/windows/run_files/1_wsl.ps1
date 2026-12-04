@@ -3,18 +3,100 @@
 # Source shared INI parser helper (DRY — replaces duplicate inline parsers)
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\wsl\helpers\ini-parser.ps1")"
 
-# --- Intent Summary (printed before admin check) ---
-Write-Host "`n[1_wsl] Actions:" -ForegroundColor Cyan
-$actions = @(
-    "Verify WSL is installed and registered",
-    "Update WSL to the latest version",
-    "Ensure WSL v2 is set as the default version",
-    "Deploy/update .wslconfig (memory, swap, CPU, networking)",
-    "Check for user override config at \$env:USERPROFILE\.config\wsl\wsl.config.user.json"
-)
-foreach ($a in $actions) {
-    Write-Host "  - $a"
+# --- Live WSL status detection (no admin required) ---
+function Test-WslInstalled {
+    try {
+        $status = wsl --status 2>&1
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
 }
+
+function Get-WslDefaultVersion {
+    try {
+        $lines = wsl --status 2>&1
+        foreach ($line in $lines) {
+            if ($line -match 'Default version:\s*(\d+)') { return [int]$matches[1] }
+        }
+    } catch {}
+    return 0 # unknown
+}
+
+$wsl_installed = Test-WslInstalled
+$wsl_has_distros = $false
+$wsl_default_v2 = $false
+$wsl_version_unknown = $true
+
+if ($wsl_installed) {
+    $distros = wsl -l --quiet 2>$null
+    $wsl_has_distros = (-not [string]::IsNullOrWhiteSpace($distros))
+    $ver = Get-WslDefaultVersion
+    if ($ver -gt 0) {
+        $wsl_default_v2 = ($ver -eq 2)
+        $wsl_version_unknown = $false
+    }
+}
+
+# --- Intent Summary (printed after detection, before admin check) ---
+Write-Host "`n[1_wsl] Actions:" -ForegroundColor Cyan
+
+Write-Host "    WSL status:" -ForegroundColor Cyan
+if ($wsl_installed) {
+    if ($wsl_has_distros) {
+        Write-Host "      - $((wsl -l --quiet 2>$null) -join ', ')" -ForegroundColor Green
+        Write-Host "        [WSL installed and registered]" -ForegroundColor DarkGray
+    } else {
+        Write-Host "        [NOT installed or no distros registered — needs install]" -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "        [NOT installed]" -ForegroundColor Red
+}
+
+Write-Host "`n    Actions:" -ForegroundColor Cyan
+$pending = 0
+$done = 0
+
+# 1. Update WSL
+Write-Host "      - Update WSL to latest version" -ForegroundColor White
+$pending++
+
+if ($wsl_installed) {
+    if ($wsl_version_unknown) {
+        Write-Host "        [version unknown — will check]" -ForegroundColor Yellow
+        $done++
+    } elseif ($wsl_default_v2) {
+        Write-Host "        [WSL v2 is already the default version]" -ForegroundColor DarkGray
+        Write-Host "        [already set]" -ForegroundColor DarkGray
+        $done += 2
+    } else {
+        Write-Host "      - Set WSL v2 as default version" -ForegroundColor White
+        $pending++
+    }
+}
+
+# 4. Deploy/update .wslconfig
+if (Test-Path $templatePath) {
+    if (Test-Path $wslconfigPath) {
+        Write-Host "      - Compare/update .wslconfig (memory, swap, CPU, networking)" -ForegroundColor White
+        $pending++
+    } else {
+        Write-Host "      - Deploy new .wslconfig from template" -ForegroundColor White
+        $pending++
+    }
+}
+
+# 5. Check for user override config
+$userOverridePath = Join-Path $env:USERPROFILE '.config\wsl\wsl.config.user.json'
+if (Test-Path $userOverridePath) {
+    Write-Host "      - Apply user override config from \$userOverridePath" -ForegroundColor Green
+    Write-Host "        [found — will apply]" -ForegroundColor DarkGray
+} else {
+    Write-Host "      - Check for user override config (not found)" -ForegroundColor DarkGray
+    Write-Host "        [none configured]" -ForegroundColor DarkGray
+}
+
+Write-Host "`n  Total pending actions: $($pending) of $($pending + $done)" -ForegroundColor Yellow
 
 # Exit early in dry-run mode so no admin-required ops are attempted
 if ($SCRIPT_DRY_RUN) {

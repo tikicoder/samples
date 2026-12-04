@@ -1,4 +1,40 @@
-#!/bin/bash
+﻿#!/bin/bash
+
+# ============================================================
+# Dry-run support: default is safe (no changes)
+# Usage: bash 1_init.sh [--dry-run | --apply] <tmp_directory>
+#   --dry-run  : show intent, no actual changes (default)
+#   --apply    : execute all commands
+# ============================================================
+
+_mode="dry-run"
+for _arg in "$@"; do
+    case "$_arg" in
+        --dry-run) _mode="dry-run" ;;
+        --apply)   _mode="apply" ;;
+    esac
+done
+
+# If called from PS wrapper, honor env var
+if [ -n "${SCRIPT_DRY_RUN:-}" ]; then
+    if [ "$SCRIPT_DRY_RUN" = "True" ]; then _mode="dry-run"; fi
+    if [ "$SCRIPT_DRY_RUN" = "False" ]; then _mode="apply"; fi
+fi
+
+if [ $# -lt 1 ]; then
+    echo "Usage: $0 [--dry-run|--apply] <tmp_directory>"
+    exit 1
+fi
+
+general_tmp_dir="$1"
+
+# Helper: print what would happen in dry-run, or execute the command
+dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
+
+if [ "$_mode" = "dry-run" ]; then
+    echo "[DRY RUN] 1_init.sh: no changes will be written."
+fi
+
 
 # Source shared bash utilities (realpath fallback, download helpers)
 sh_common='$(dirname $(realpath $0))/../../../general/wsl/bash-helpers/common.sh'
@@ -31,24 +67,24 @@ user_aliases="${user_home}/.bashrc_alias"
 mkdir -p "${user_home}/.local/bin"
 source "${HOME}/.local/python/bin/activate" 
 
-tmp_directory=$1
+tmp_directory=$general_tmp_dir
 apt_keyrings="/usr/local/share/keyrings/"
 
 mkdir -p $tmp_directory
 pushd $tmp_directory
-sudo mkdir -p "$apt_keyrings"
+dr sudo mkdir -p "$apt_keyrings"
 
-sudo apt update
-sudo apt upgrade -y
+dr sudo apt update
+dr sudo apt upgrade -y
 
 touch "${HOME}/.gtk-bookmarks"
 chmod $user_name:$user_name "${HOME}/.gtk-bookmarks"
 chmod 644 "${HOME}/.gtk-bookmarks"
 # Base Packages Install
-sudo apt install -y make bash-completion git pylint
+dr sudo apt install -y make bash-completion git pylint
 
 echo "Installing GOLANG"
-sudo apt install -y golang-go
+dr sudo apt install -y golang-go
 
 if [ $(grep -ic "\"\$HOME/.local/bin\"" "${user_home}/.profile") -lt 1 ]; then
   cat >> "${user_home}/.profile" << EOF
@@ -71,89 +107,89 @@ fi
 echo "Ensuring base WSL.conf"
 if [ -f ./wsl.conf ]; then
   if [ $(sudo ls /etc/ | grep -ic '^wsl.conf$') -gt 0  ]; then
-    sudo mv /etc/wsl.conf /etc/wsl.conf.$(date +"%Y%m%d_%H%M%S")
+    dr sudo mv /etc/wsl.conf /etc/wsl.conf.$(date +"%Y%m%d_%H%M%S")
   fi
 fi
-sudo cp  ./wsl.conf /etc/wsl.conf
+dr sudo cp  ./wsl.conf /etc/wsl.conf
 
 # This will allow the docker host to see files here
-sudo sh -c "echo \"/ /mnt/wsl/instances/Ubuntu none defaults,bind,X-mount.mkdir 0 0\" >> /etc/fstab"
-sudo mount -a
+dr sudo sh -c "echo \"/ /mnt/wsl/instances/Ubuntu none defaults,bind,X-mount.mkdir 0 0\" >> /etc/fstab"
+dr sudo mount -a
 
 if [ ! -z "$(command -v code)" ]; then
   # AI / Copilot
-  code --install-extension github.copilot
-  code --install-extension ms-azuretools.vscode-azure-github-copilot
-  code --install-extension github.copilot-chat
+  dr code --install-extension github.copilot
+  dr code --install-extension ms-azuretools.vscode-azure-github-copilot
+  dr code --install-extension github.copilot-chat
 
   # Azure CLI
-  code --install-extension ms-azuretools.vscode-azurecli
+  dr code --install-extension ms-azuretools.vscode-azurecli
 
   # .NET / C#
-  code --install-extension ms-dotnettools.vscode-dotnet-pack
-  code --install-extension ms-dotnettools.csharp
+  dr code --install-extension ms-dotnettools.vscode-dotnet-pack
+  dr code --install-extension ms-dotnettools.csharp
 
   # AI Toolkit (formerly "AI Toolkit", now Foundry Toolkit)
-  code --install-extension ms-windows-ai-studio.windows-ai-studio
+  dr code --install-extension ms-windows-ai-studio.windows-ai-studio
 
   # Python
-  code --install-extension ms-python.python
+  dr code --install-extension ms-python.python
   # vscode-pylance — removed: bundled into ms-python.python
   # vscode-pytest    — removed: optional bundled component of ms-python.python
 
   # ARM templates / IaC
-  code --install-extension bencoleman.armview
+  dr code --install-extension bencoleman.armview
   # vscode-bicep     — removed: deprecated, use Bicep CLI or vscode-azureresourcegroups
-  code --install-extension hashicorp.terraform
-  code --install-extension redhat.vscode-yaml
+  dr code --install-extension hashicorp.terraform
+  dr code --install-extension redhat.vscode-yaml
 
   # Kubernetes (legacy tools still maintained)
-  code --install-extension ms-kubernetes-tools.vscode-aks-tools
+  dr code --install-extension ms-kubernetes-tools.vscode-aks-tools
   # vscode-kubernetes-tools — removed: legacy, superseded by aka.kubernetes
 
   # Remote / Containers
-  code --install-extension ms-vscode-remote.remote-containers
-  code --install-extension ms-vscode-remote.remote-ssh
+  dr code --install-extension ms-vscode-remote.remote-containers
+  dr code --install-extension ms-vscode-remote.remote-ssh
   # vscode-containers   — removed: deprecated, merged into remote-containers
 
   # Security scanning
-  code --install-extension github.vscode-codeql
+  dr code --install-extension github.vscode-codeql
 
   # Language runtimes
-  code --install-extension golang.go
-  code --install-extension ms-vscode.powershell
+  dr code --install-extension golang.go
+  dr code --install-extension ms-vscode.powershell
 
   # Tools / utilities
-  code --install-extension ms-vscode.hexeditor
-  code --install-extension visualstudioexptteam.vscodeintellicode
-  code --install-extension visualstudioexptteam.intellicode-api-usage-examples
+  dr code --install-extension ms-vscode.hexeditor
+  dr code --install-extension visualstudioexptteam.vscodeintellicode
+  dr code --install-extension visualstudioexptteam.intellicode-api-usage-examples
   # mermaid extension for Markdown docs (complements GraphViz)
-  code --install-extension bierner.markdown-mermaid
+  dr code --install-extension bierner.markdown-mermaid
 
   # Jupyter suite
-  code --install-extension ms-toolsai.jupyter
-  code --install-extension ms-toolsai.jupyter-keymaps
-  code --install-extension ms-toolsai.jupyter-renderers
-  code --install-extension ms-toolsai.vscode-jupyter-cell-tags
-  code --install-extension ms-toolsai.vscode-jupyter-slideshow
+  dr code --install-extension ms-toolsai.jupyter
+  dr code --install-extension ms-toolsai.jupyter-keymaps
+  dr code --install-extension ms-toolsai.jupyter-renderers
+  dr code --install-extension ms-toolsai.vscode-jupyter-cell-tags
+  dr code --install-extension ms-toolsai.vscode-jupyter-slideshow
 
   # Python tooling (optional)
-  code --install-extension ms-python.pylint
-  code --install-extension ms-python.black-formatter
-  code --install-extension ms-python.vscode-python-envs
+  dr code --install-extension ms-python.pylint
+  dr code --install-extension ms-python.black-formatter
+  dr code --install-extension ms-python.vscode-python-envs
 fi
 
 echo "install normal zip/unzip"
 # adding the ability to zip/unzip
-sudo apt-get install -y zip unzip
+dr sudo apt-get install -y zip unzip
 
 echo "Insall MS packages"
 declare repo_version=$(if command -v lsb_release &> /dev/null; then lsb_release -r -s; else grep -oP '(?<=^VERSION_ID=).+' /etc/os-release | tr -d '"'; fi)
-wget https://packages.microsoft.com/config/ubuntu/$repo_version/packages-microsoft-prod.deb -O packages-microsoft-prod.deb
+dr wget https://packages.microsoft.com/config/ubuntu/$repo_version/packages-microsoft-prod.deb -O packages-microsoft-prod.deb
 
-sudo dpkg -i packages-microsoft-prod.deb
+dr sudo dpkg -i packages-microsoft-prod.deb
 rm packages-microsoft-prod.deb
-sudo apt-get update
+dr sudo apt-get update
 
 # Goal run as much as I can via Docker
 # https://blog.jessfraz.com/post/docker-containers-on-the-desktop/
@@ -172,15 +208,15 @@ sudo apt-get update
 
 echo "install genisoimage"
 # Install genisoimage helpful for converting AWS Linux 2 to Azure
-sudo apt install -y genisoimage
+dr sudo apt install -y genisoimage
 
 echo "install graphviz"
 # GraphViz this is a useful tool for graphing and is used for Diagramming as Code.
 # https://graphviz.gitlab.io/download/
-sudo apt install -y graphviz
+dr sudo apt install -y graphviz
 
 echo "install powershell"
-sudo apt-get install -y powershell
+dr sudo apt-get install -y powershell
 
 # look into asds
 # https://asdf-vm.com/
@@ -188,50 +224,50 @@ sudo apt-get install -y powershell
 # Guard: ensure ca-certificates, apt-transport-https, and curl are installed (also used by Docker below)
 for pkg in ca-certificates apt-transport-https curl; do
   if ! dpkg -l "$pkg" &>/dev/null | grep -q "^ii"; then
-    sudo apt-get install -y "$pkg"
+    dr sudo apt-get install -y "$pkg"
   fi
 done
 
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
 if [ $(grep -ic "export NODE_EXTRA_CA_CERTS=" "${user_bash_file}" ) -lt 1  ]; then
-  echo "" >> "${user_bash_file}"
-  echo "export NODE_EXTRA_CA_CERTS='$(python3 -m certifi)'" >> "${user_bash_file}"
-  echo "" >> "${user_bash_file}"
+  dr echo "" >> "${user_bash_file}"
+  dr echo "export NODE_EXTRA_CA_CERTS='$(python3 -m certifi)'" >> "${user_bash_file}"
+  dr echo "" >> "${user_bash_file}"
 fi
 
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
 if [ $(grep -ic "source "\${HOME}/.local/python"" "${user_bash_file}" ) -lt 1  ]; then
-  echo "" >> "${user_bash_file}"
-  echo "# this is to use my venv for python" >> "${user_bash_file}"
-  echo "source \"\${HOME}/.local/python/bin/activate\""  >> "${user_bash_file}"
-  echo "" >> "${user_bash_file}"
+  dr echo "" >> "${user_bash_file}"
+  dr echo "# this is to use my venv for python" >> "${user_bash_file}"
+  dr echo "source \"\${HOME}/.local/python/bin/activate\""  >> "${user_bash_file}"
+  dr echo "" >> "${user_bash_file}"
 fi
 
 
-echo "" >> "${user_bash_file}"
-echo "if [ ! -z '\$(command -v kubectl)' ]; then" >> "${user_bash_file}"
-echo "  complete -o default -F __start_kubectl k" >> "${user_bash_file}"
-echo "fi" >> "${user_bash_file}"
-echo "" >> "${user_bash_file}"
+dr echo "" >> "${user_bash_file}"
+dr echo "if [ ! -z '\$(command -v kubectl)' ]; then" >> "${user_bash_file}"
+dr echo "  complete -o default -F __start_kubectl k" >> "${user_bash_file}"
+dr echo "fi" >> "${user_bash_file}"
+dr echo "" >> "${user_bash_file}"
 
-echo "" >> "${user_bash_file}"
-echo "if [ ! -z '\$(command -v terraform)' ]; then" >> "${user_bash_file}"
-echo "  complete -C terraform terraform" >> "${user_bash_file}"
-echo "  complete -C terraform tf" >> "${user_bash_file}"
-echo "fi" >> "${user_bash_file}"
-echo "" >> "${user_bash_file}"
+dr echo "" >> "${user_bash_file}"
+dr echo "if [ ! -z '\$(command -v terraform)' ]; then" >> "${user_bash_file}"
+dr echo "  complete -C terraform terraform" >> "${user_bash_file}"
+dr echo "  complete -C terraform tf" >> "${user_bash_file}"
+dr echo "fi" >> "${user_bash_file}"
+dr echo "" >> "${user_bash_file}"
 
 
 echo "Docker Setup"
 # Docker engine — install from official repo (no Docker Desktop)
 # https://docs.docker.com/engine/install/ubuntu/
-sudo apt-get -y install \
+dr sudo apt-get -y install \
   ca-certificates \
   curl \
   gnupg \
   lsb-release
 
-curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+dr curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
 echo \
   "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu \
   $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
@@ -239,14 +275,14 @@ echo \
 # Install Docker engine — full package including containerd + compose plugin
 apt-get update -y 2>/dev/null || {
   echo "Docker repo not yet available for this Ubuntu release — falling back to distro packages"
-  sudo apt-get -y install docker.io docker-compose-plugin
+  dr sudo apt-get -y install docker.io docker-compose-plugin
   exit 0
 }
-sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+dr sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 
 # Add current user to docker group so no sudo needed for docker commands
 if ! getent group docker | grep -qw "$USER"; then
-  sudo usermod -aG docker $USER
+  dr sudo usermod -aG docker $USER
 fi
 
 echo "Docker setup complete. Run 'newgrp docker' or re-login for group changes."
@@ -254,12 +290,12 @@ echo "Docker setup complete. Run 'newgrp docker' or re-login for group changes."
 echo "JQ"
 # JQ
 # https://hub.docker.com/r/stedolan/jq
-sudo apt install -y jq
+dr sudo apt install -y jq
 
 echo "yamllint"
 # yamllint
 # https://github.com/adrienverge/yamllint
-sudo apt-get install -y yamllint
+dr sudo apt-get install -y yamllint
 
 echo "yq"
 # mikefarah yaml (JQ but for yaml)
@@ -279,10 +315,10 @@ download_release_github "mikefarah" "yq" "${yq_binary}" "${yq_version}"
 
 mv "/tmp/github-release/yq/${yq_binary}" ~/.local/bin/yq
 chmod +x ~/.local/bin/yq
-sudo chown $user_name:$user_name
+dr sudo chown $user_name:$user_name
 
 echo "7zip"
-sudo apt install 7zip
+dr sudo apt install 7zip
 # https://www.7-zip.org/download.html
 # sevenZip_version="2301-linux-x64"
 # sevenZip_version_url="https://www.7-zip.org/a/7z${sevenZip_version}.tar.xz"
@@ -304,21 +340,21 @@ if [ $nvm_version == "latest" ]; then
   nvm_version=$(curl -s https://api.github.com/repos/nvm-sh/nvm/releases/latest | jq -r '.tag_name')
 fi
 
-curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install.sh" | bash
+dr curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install.sh" | bash
 
 echo "gh cli"
 # GitHub CLI
 # https://github.com/cli/cli/blob/trunk/docs/install_linux.md
-curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
-sudo apt update -y
-sudo apt install -y gh
+dr curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+dr echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+dr sudo apt update -y
+dr sudo apt install -y gh
 
 echo "az cli"
 # Azure CLI
 # https://docs.microsoft.com/en-us/cli/azure/run-azure-cli-docker
 # https://docs.microsoft.com/en-us/cli/azure/install-azure-cli-linux?pivots=apt
-curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
+dr curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
 # Enables Auto Upgrade w/Prompt
 # https://docs.microsoft.com/en-us/cli/azure/update-azure-cli
 az config set auto-upgrade.enable=yes
@@ -328,17 +364,17 @@ az config set auto-upgrade.enable=yes
 az config set extension.use_dynamic_install=yes_prompt
 
 # this will install and upgrade az bicep
-az bicep upgrade
+dr az bicep upgrade
 
 # Without Prompt
 # az config set extension.use_dynamic_install=yes_without_prompt
 
 # az CLI Extensions
-az extension add --name account
-az extension add --name ad
-az extension add --name amg
-az extension add --name azure-devops
-az extension add --name bastion
+dr az extension add --name account
+dr az extension add --name ad
+dr az extension add --name amg
+dr az extension add --name azure-devops
+dr az extension add --name bastion
 
 pwsh -c {
   Register-ArgumentCompleter -Native -CommandName az -ScriptBlock {
@@ -361,10 +397,10 @@ pwsh -c {
 }
 
 echo "Azure Powershell"
-pwsh -Command Install-Module -Name Az -Scope CurrentUser -Repository PSGallery -Force
+dr pwsh -Command Install-Module -Name Az -Scope CurrentUser -Repository PSGallery -Force
 
-pwsh -Command Install-Module -Name PSRule -Scope CurrentUser -Repository PSGallery -Force
-pwsh -Command "Find-Module -Repository PSGallery -Name 'PSRule.Rules.*' | ForEach-Object{ Install-Module -Name \$_.Name -Scope CurrentUser -Repository PSGallery -Force}"
+dr pwsh -Command Install-Module -Name PSRule -Scope CurrentUser -Repository PSGallery -Force
+dr pwsh -Command "Find-Module -Repository PSGallery -Name 'PSRule.Rules.*' | ForEach-Object{ Install-Module -Name \$_.Name -Scope CurrentUser -Repository PSGallery -Force}"
 
 
 echo "aws cli"
@@ -373,9 +409,9 @@ echo "aws cli"
 # https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2-docker.html
 mkdir -p /tmp/aws
 pushd /tmp/aws
-curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
-unzip awscliv2.zip
-sudo ./aws/install
+dr curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+dr unzip awscliv2.zip
+dr sudo ./aws/install
 popd
 rm -Rf /tmp/aws
 
@@ -390,28 +426,28 @@ echo "kubectl"
 # rm -Rf /tmp/kube
 
 # kubectl install - pkg manager
-sudo apt-get install -y apt-transport-https ca-certificates curl
+dr sudo apt-get install -y apt-transport-https ca-certificates curl
 if [ ! -d "/etc/apt/keyrings" ]; then
-  sudo mkdir -p -m 755 /etc/apt/keyrings
+  dr sudo mkdir -p -m 755 /etc/apt/keyrings
 fi
-curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+dr curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
 echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.29/deb/ /' | sudo tee /etc/apt/sources.list.d/kubernetes.list
 
-sudo apt-get update
-sudo apt-get install -y kubectl
+dr sudo apt-get update
+dr sudo apt-get install -y kubectl
 
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
 if [ $(grep -ic "source <(kubectl completion bash)" "${user_bash_file}" ) -lt 1  ]; then
-  echo "" >> "${user_bash_file}"
-  echo "source <(kubectl completion bash)" >> "${user_bash_file}"
-  echo "complete -o default -F __start_kubectl k" >> "${user_bash_file}"
-  echo "" >> "${user_bash_file}"
+  dr echo "" >> "${user_bash_file}"
+  dr echo "source <(kubectl completion bash)" >> "${user_bash_file}"
+  dr echo "complete -o default -F __start_kubectl k" >> "${user_bash_file}"
+  dr echo "" >> "${user_bash_file}"
 fi
 
 # kubectl convert install - Manually
 mkdir -p /tmp/kube
 pushd /tmp/kube
-curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl-convert"
+dr curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl-convert"
 chmod 755 kubectl-convert
 mv ./kubectl-convert ~/.local/bin/kubectl-convert
 popd
@@ -429,12 +465,16 @@ rm -Rf /tmp/kube
   ./"${KREW}" install krew
 )
 
-echo 'export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"' >> "${user_bash_file}"
-echo "" >> "${user_bash_file}"
+dr echo 'export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"' >> "${user_bash_file}"
+dr echo "" >> "${user_bash_file}"
 
 
 # attempting to refresh bash after krew install
-exec bash
+exec bash 2>/dev/null || true
+if [ "$_mode" = "apply" ]; then
+  # Refresh bash to pick up krew plugins
+  exec bash
+fi
 
 # kubectx + kubens: Power tools for kubectl
 # https://github.com/ahmetb/kubectx
@@ -490,30 +530,30 @@ tar -xzf ../$k9_filename
 mv "./${k9_binary}" ~/.local/bin/k9s
 chmod +x ~/.local/bin/k9s
 popd
-sudo rm -Rf "/tmp/github-release/${k9_binary}"
-sudo rm -f "/tmp/github-release/${k9_filename}"
+dr sudo rm -Rf "/tmp/github-release/${k9_binary}"
+dr sudo rm -f "/tmp/github-release/${k9_filename}"
 
 echo "steampipe"
 # Install steampipe
 # https://steampipe.io/downloads
-sudo /bin/sh -c "$(curl -fsSL https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
+dr sudo /bin/sh -c "$(curl -fsSL https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
 steampipe plugin install steampipe
 
 echo "poetry"
 # Install Poetry
 # https://python-poetry.org/docs/master/#installing-with-the-official-installer
-curl -sSL https://install.python-poetry.org | python3 -
+dr curl -sSL https://install.python-poetry.org | python3 -
 
 echo "dotnet"
 # Make sure things are removed
 # https://learn.microsoft.com/en-us/dotnet/core/install/linux-package-mixup?pivots=os-linux-ubuntu#i-need-a-version-of-net-that-isnt-provided-by-my-linux-distribution
 
-sudo apt remove 'dotnet*' 'aspnet*' 'netstandard*' 2>/dev/null || true
+dr sudo apt remove 'dotnet*' 'aspnet*' 'netstandard*' 2>/dev/null || true
 if [ ! -f "/etc/apt/preferences.d/dotnet" ]; then
-  sudo touch /etc/apt/preferences.d/dotnet
+  dr sudo touch /etc/apt/preferences.d/dotnet
 fi
 
-sudo tee /etc/apt/preferences.d/dotnet << EOF
+dr sudo tee /etc/apt/preferences.d/dotnet << EOF
 Package: dotnet* aspnet* netstandard*
 Pin: origin "archive.ubuntu.com"
 Pin-Priority: -10
@@ -522,13 +562,13 @@ EOF
 # Install dotNet
 # https://learn.microsoft.com/en-us/dotnet/core/install/linux-ubuntu
 
-sudo apt-get update;
+dr sudo apt-get update;
 
 echo "dotNet 8 (current LTS)"
 # .NET 6 expired Dec 2024 — no patches
 # .NET 7 expired May 2025 — no patches
-sudo apt-get install -y dotnet-sdk-8.0
-sudo apt-get install -y aspnetcore-runtime-8.0 dotnet-runtime-8.0
+dr sudo apt-get install -y dotnet-sdk-8.0
+dr sudo apt-get install -y aspnetcore-runtime-8.0 dotnet-runtime-8.0
 
 # Installing ClojureCLR as a dotnet tool
 dotnet tool install --global Clojure.Main
@@ -538,7 +578,7 @@ popd
 # --- Ollama alias (Windows host path) ---
 ollama_path="/mnt/c/Users/$USER/AppData/Local/Programs/Ollama/ollama.exe"
 if [ -f "$ollama_path" ] && ! grep -q "^alias ollama=" "${user_aliases}" 2>/dev/null; then
-  echo "" >> "${user_aliases}"
-  echo "alias ollama='${ollama_path}'" >> "${user_aliases}"
+  dr echo "" >> "${user_aliases}"
+  dr echo "alias ollama='${ollama_path}'" >> "${user_aliases}"
   echo "Ollama alias added to ${user_aliases}"
 fi

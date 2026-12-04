@@ -1,4 +1,39 @@
-#!/bin/bash
+﻿#!/bin/bash
+
+# ============================================================
+# Dry-run support: default is safe (no changes)
+# Usage: bash 2_alias.sh [--dry-run | --apply] <tmp_directory>
+#   --dry-run  : show intent, no actual changes (default)
+#   --apply    : execute all commands
+# ============================================================
+
+_mode="dry-run"
+for _arg in "$@"; do
+    case "$_arg" in
+        --dry-run) _mode="dry-run" ;;
+        --apply)   _mode="apply" ;;
+    esac
+done
+
+# If called from PS wrapper, honor env var
+if [ -n "${SCRIPT_DRY_RUN:-}" ]; then
+    if [ "$SCRIPT_DRY_RUN" = "True" ]; then _mode="dry-run"; fi
+    if [ "$SCRIPT_DRY_RUN" = "False" ]; then _mode="apply"; fi
+fi
+
+if [ $# -lt 1 ]; then
+    echo "Usage: $0 [--dry-run|--apply] <tmp_directory>"
+    exit 1
+fi
+
+general_tmp_dir="$1"
+
+# Helper: print what would happen in dry-run, or execute the command
+dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
+
+if [ "$_mode" = "dry-run" ]; then
+    echo "[DRY RUN] 2_alias.sh: no changes will be written."
+fi
 
 if [ ! $(command -v "realpath") ]; then
     realpath() {
@@ -26,7 +61,7 @@ user_aliases="${user_home}/.bashrc_alias"
 mkdir -p "${user_home}/.local/bin"
 source "${HOME}/.local/python/bin/activate" 
 
-tmp_directory=$1
+tmp_directory=$general_tmp_dir
 
 # Docker group ID for adding user to docker group
 docker_groupid=$(grep '^docker:' /etc/group | cut -d: -f3 || echo "")
@@ -35,12 +70,12 @@ mkdir -p $tmp_directory
 pushd $tmp_directory
 
 if [ ! -f "${user_aliases}" ]; then
-  touch "${user_aliases}"
+  dr touch "${user_aliases}"
 fi
 
 if [ $(grep -ic "bashrc_extra_FILES=" "${user_home}/.bashrc" ) -lt 1  ]; then
-  echo "" >> "${user_home}/.bashrc"
-  cat >> "${user_home}/.bashrc" << EOF
+  dr echo "" >> "${user_home}/.bashrc"
+  dr cat >> "${user_home}/.bashrc" << EOF
 bashrc_extra_FILES="\${HOME}/.bashrc_*";
 for bashrc_extra in \$bashrc_extra_FILES; do
    . "\$bashrc_extra"
@@ -53,45 +88,47 @@ github_user="${GITHUB_USERNAME:-tikicoder}"
 
 if [ ! $(command -v "gh") ]; then
   if [ $(grep -ic "alias ghtikiauth='gh auth switch -u ${github_user};gh auth setup-git'" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias ghtikiauth='gh auth switch -u ${github_user};gh auth setup-git'" >> "${user_aliases}"
-    echo "alias gittikiauth=ghtikiauth" >> "${user_aliases}"
+    dr echo "alias ghtikiauth='gh auth switch -u ${github_user};gh auth setup-git'" >> "${user_aliases}"
+    dr echo "alias gittikiauth=ghtikiauth" >> "${user_aliases}"
   fi
   if [ $(grep -ic "alias ghtiki='gh auth switch -u ${github_user};gh auth setup-git;gh'" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias ghtiki='gh auth switch -u ${github_user};gh auth setup-git;gh'" >> "${user_aliases}"
+    dr echo "alias ghtiki='gh auth switch -u ${github_user};gh auth setup-git;gh'" >> "${user_aliases}"
   fi
   if [ $(grep -ic "alias gittiki='gh auth switch -u ${github_user};gh auth setup-git;git'" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias gittiki='gh auth switch -u ${github_user};gh auth setup-git;git'" >> "${user_aliases}"
+    dr echo "alias gittiki='gh auth switch -u ${github_user};gh auth setup-git;git'" >> "${user_aliases}"
   fi
 fi
 
 
 if [ ! $(command -v "terraform") ]; then
   if [ $(grep -ic "alias tf=terraform" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias tf=terraform" >> "${user_aliases}"
+    dr echo "alias tf=terraform" >> "${user_aliases}"
   fi
 fi
 if [ ! $(command -v "kubectl") ]; then
   if [ $(grep -ic "alias k=kubectl" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias k=kubectl" >> "${user_aliases}"
+    dr echo "alias k=kubectl" >> "${user_aliases}"
   fi
 fi
 if [ ! $(command -v "microsoft-edge") ]; then
   if [ $(grep -ic "ie-edge=" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias ie-edge='2>/dev/null 1>&2 microsoft-edge --enable-unsafe-swiftshader &'" >> "${user_aliases}"
+    dr echo "alias ie-edge='2>/dev/null 1>&2 microsoft-edge --enable-unsafe-swiftshader &'" >> "${user_aliases}"
   fi
 fi
 if [ ! $(command -v "google-chrome") ]; then
   if [ $(grep -ic "chrome-google=" "${user_aliases}" ) -lt 1  ]; then
-    echo "alias chrome-google='2>/dev/null 1>&2 google-chrome --disable-gpu &'" >> "${user_aliases}"
+    dr echo "alias chrome-google='2>/dev/null 1>&2 google-chrome --disable-gpu &'" >> "${user_aliases}"
   fi
 fi
-echo "" >> "${user_aliases}"
+dr echo "" >> "${user_aliases}"
 
 . "$user_home/.bashrc"
 . "$user_home/.bashrc_alias"
 
-az --version
-aws --version
+if [ "$_mode" = "apply" ]; then
+  az --version
+  aws --version
+fi
 
 
 popd
