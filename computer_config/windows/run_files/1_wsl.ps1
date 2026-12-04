@@ -57,11 +57,15 @@ if (-not (Test-WslInstalled)) {
 }
 
 Write-Host "Ensuring latest WSL version..."
-wsl --update
-$wslUpdateError = $false
-if (-not $?) {
-    Write-Warning "Failed to update WSL — this may be normal on fresh installs."
-    $wslUpdateError = $true
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "  [DRY RUN] Would run: wsl --update" -ForegroundColor Magenta
+} else {
+    wsl --update
+    $wslUpdateError = $false
+    if (-not $?) {
+        Write-Warning "Failed to update WSL — this may be normal on fresh installs."
+        $wslUpdateError = $true
+    }
 }
 
 # --- Ensure WSLv2 is default (idempotent) ---
@@ -99,7 +103,7 @@ if ($SCRIPT_DRY_RUN) {
         $templateData = Parse-IniFile -FilePath $templatePath -AllowMissing $false
 
         # Determine sections to merge from template
-        $sectionsToMerge = @()
+        $sectionsToMerge = [System.Collections.Generic.List[string]]::new()
         foreach ($section in $templateData.Keys) {
             if ($section -ne '__global__' -and $templateData[$section].PSObject.Properties.Count -gt 0) {
                 [void]$sectionsToMerge.Add($section)

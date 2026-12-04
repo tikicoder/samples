@@ -1,6 +1,15 @@
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
-. "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
+# --- Intent Summary (printed before execution) ---
+Write-Host "`n[2_wslg] Actions:" -ForegroundColor Cyan
+Write-Host "  - Deploy WSLg helper config (.bashrc_wslg)" -ForegroundColor Gray
+Write-Host "  - Set LC_ALL=C for consistent locale in WSL GUI apps" -ForegroundColor Gray
+
+# Exit early in dry-run mode so no WSL ops are attempted
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
+    exit 0
+}
 
 $app_name = "2_wslg"
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\..\..\general\wsl\runscript_default.ps1")"

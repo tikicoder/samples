@@ -87,58 +87,6 @@ if [ ! $(command -v "google-chrome") ]; then
 fi
 echo "" >> "${user_aliases}"
 
-# move to script so can check if any exists
-# if [ $(grep -ic "alias dockimage-clear=docker image ls -a | grep -iv \"IMAGE\" | awk -F" " '{print \$3}'" "${user_aliases}" ) -lt 1  ]; then
-
-#   echo "alias dockimage-clear=docker image ls -a | grep -iv \"IMAGE\" | awk -F" " '{print \$3}' | xargs docker image rm" >> "${user_aliases}"
-#   echo "" >> "${user_aliases}"
-# fi
-
-# if [ $(grep -ic "alias dockcontainer-clear=docker container ls -a | grep -iv \"IMAGE\" | awk -F" " '{print \$1}'" "${user_aliases}" ) -lt 1  ]; then
-
-#   echo "alias dockcontainer-clear=docker container ls -a | grep -iv \"IMAGE\" | awk -F" " '{print \$1}' | xargs docker container rm" >> "${user_aliases}"
-#   echo "" >> "${user_aliases}"
-# fi
-
-# https://docs.docker.com/network/bridge/#differences-between-user-defined-bridges-and-the-default-bridge
-# using --network host while work to figure the bridge config out
-
-# if [ $(grep -ic "alias aws=" "${user_aliases}" ) -lt 1  ]; then
-#   mkdir -p "${user_home}/.aws"
-#   # https://hub.docker.com/r/amazon/aws-cli
-
-#   echo "# alias aws='docker run --network host --rm -it -v ~/.aws:/root/.aws amazon/aws-cli'" >> "${user_aliases}"
-#   echo "" >> "${user_aliases}"
-# fi
-
-# if [ ! -f "${user_home}/.local/bin/az" ]; then
-#   mkdir -p "${user_home}/.azure"
-
-#   echo "# alias az_update='docker pull mcr.microsoft.com/azure-cli && az config set extension.use_dynamic_install=yes_prompt'" >> "${user_aliases}"
-#   echo "# alias az='docker run --network host --rm -it -v ~/.ssh:/root/.ssh -v ~/.azure:/root/.azure tiki/azure_cli /usr/local/bin/az'" >> "${user_aliases}"
-
-# # If you would rather a script file to load az
-
-# #   cat >> "${user_home}/.local/bin/az" << EOF
-# # args=""
-# # while (( "$#" )); do
-# #   args="${args} ${1}"
-# #   shift
-# # done
-
-# # docker run --network host --rm -it -v ~/.ssh:/root/.ssh -v ~/.azure:/root/.azure tiki/azure_cli /usr/local/bin/az $args
-# # EOF
-# # chmod 755 "${user_home}/.local/bin/az"
-# fi
-
-# if [ $(grep -ic "alias pwsh=" "${user_aliases}" ) -lt 1  ]; then
-#   mkdir -p "${user_home}/.aws"
-#   # https://hub.docker.com/_/microsoft-powershell
-
-#   echo "alias pwsh='docker run --network host --rm -it -v ~/*:/root/ -v ~/mnt/c:/mnt/c  mcr.microsoft.com/powershell'" >> "${user_aliases}"
-#   echo "" >> "${user_aliases}"
-# fi
-
 . "$user_home/.bashrc"
 . "$user_home/.bashrc_alias"
 

@@ -1,3 +1,24 @@
+# ============================================================
+# 4_apps_with_gui.ps1 — Install GUI applications for WSLg
+# ============================================================
+
+# --- Intent Summary (printed before admin/dry-run checks) ---
+Write-Host "`n[4_apps_with_gui] Actions:" -ForegroundColor Cyan
+$actions = @(
+    "Deploy 4_apps_with_gui.sh to distro temp directory",
+    "Execute the shell script inside WSL",
+    "Clean up temporary files"
+)
+foreach ($a in $actions) {
+    Write-Host "  - $a"
+}
+
+# Exit early in dry-run mode so no WSL ops are attempted
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
+    exit 0
+}
+
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"

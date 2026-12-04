@@ -1,5 +1,9 @@
 #!/bin/bash
 
+# Source shared bash utilities (realpath fallback, download helpers)
+sh_common='$(dirname $(realpath $0))/../../../general/wsl/bash-helpers/common.sh'
+if [ -f "$sh_common" ]; then . "$sh_common"; fi
+
 if [ ! $(command -v "realpath") ]; then
     realpath() {
     OURPWD=$PWD
@@ -56,15 +60,6 @@ EOF
 fi
 
 if [ $(grep -ic "\"\$HOME/bin/go/bin\"" "${user_home}/.profile") -lt 1 ]; then
-  cat >> "${user_home}/.profile" << EOF
-# set PATH so it includes user's private golang bin if it exists
-if [ -d "\$HOME/.local/bin/go/bin" ]; then
-    PATH="\$HOME/.local/bin/go/bin:\$PATH"
-fi
-EOF
-fi
-
-if [ $(grep -ic "\"\$HOME/.local/bin/go/bin\"" "${user_home}/.profile") -lt 1 ]; then
   cat >> "${user_home}/.profile" << EOF
 # set PATH so it includes user's private golang bin if it exists
 if [ -d "\$HOME/.local/bin/go/bin" ]; then
@@ -482,11 +477,7 @@ kubectl krew install outdated
 # A kubectl plugin to explore ownership relationships between Kubernetes objects through ownersReferences on the objects.
 kubectl krew install tree
 
-# k9s
-
-https://github.com/derailed/releases/latest/download/yq_linux_amd64
-https://github.com/derailed/k9s/releases/download/v0.27.4/k9s_Linux_amd64
-https://github.com/derailed/k9s/releases/download/v0.27.4/k9s_Linux_amd64.tar.gz
+# k9s - desktop terminal UI for Kubernetes
 k9_version="latest"
 k9_version=$(echo "${k9_version}" | tr '[:upper:]' '[:lower:]')
 k9_binary="k9s"
@@ -501,13 +492,6 @@ chmod +x ~/.local/bin/k9s
 popd
 sudo rm -Rf "/tmp/github-release/${k9_binary}"
 sudo rm -f "/tmp/github-release/${k9_filename}"
-
-# # GCP CLI
-# # https://cloud.google.com/sdk/docs/downloads-docker
-# # https://cloud.google.com/sdk/docs/install#linux
-# # curl -O https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-sdk-373.0.0-linux-x86_64.tar.gz
-# # tar -xf google-cloud-sdk-373.0.0-linux-x86.tar.gz
-# # ./google-cloud-sdk/install.sh
 
 echo "steampipe"
 # Install steampipe
@@ -524,7 +508,7 @@ echo "dotnet"
 # Make sure things are removed
 # https://learn.microsoft.com/en-us/dotnet/core/install/linux-package-mixup?pivots=os-linux-ubuntu#i-need-a-version-of-net-that-isnt-provided-by-my-linux-distribution
 
-sudo apt remove 'dotnet*' 'aspnet*' 'netstandard*'
+sudo apt remove 'dotnet*' 'aspnet*' 'netstandard*' 2>/dev/null || true
 if [ ! -f "/etc/apt/preferences.d/dotnet" ]; then
   sudo touch /etc/apt/preferences.d/dotnet
 fi
@@ -558,4 +542,3 @@ if [ -f "$ollama_path" ] && ! grep -q "^alias ollama=" "${user_aliases}" 2>/dev/
   echo "alias ollama='${ollama_path}'" >> "${user_aliases}"
   echo "Ollama alias added to ${user_aliases}"
 fi
-

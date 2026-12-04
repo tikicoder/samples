@@ -83,7 +83,7 @@ if (-not (Test-IsAdmin)) {
         Write-Host "Re-launching as Administrator..." -ForegroundColor Cyan
         Start-Sleep -Seconds 2
         $arguments = "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Apply"
-        Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments
+        $elevatedShell = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }; Write-Verbose ("Using PowerShell: `$elevatedShell") -ForegroundColor DarkGray; Start-Process $elevatedShell -Verb RunAs -ArgumentList $arguments
         exit
     }
 } else {
@@ -140,8 +140,12 @@ Write-Host ("=" * 60)
 Write-Host "Computer Config Setup — $(Get-Date)"
 Write-Host ("=" * 60)
 
-# --- Handle -Reset and -Clean flags ---
+# --- Handle -Reset and -Clean flags (NEVER run in dry-run mode) ---
 if ($Reset) {
+    if ($SCRIPT_DRY_RUN) {
+        Write-Host "`n[RESET MODE] Dry-run: would unregister distro '$($general_defaults.main_distro)'" -ForegroundColor Yellow
+        exit 0
+    }
     Write-Host "`n[RESET MODE] Unregistering distro..." -ForegroundColor Yellow
     wsl --unregister $general_defaults.main_distro 2>&1 | Out-Null
     Write-Host "Distro unregistered. Re-run to reinstall."
@@ -149,6 +153,12 @@ if ($Reset) {
 }
 
 if ($Clean) {
+    if ($SCRIPT_DRY_RUN) {
+        Write-Host "`n[CLEAN MODE] Dry-run: would uninstall WSL and unregister all distros" -ForegroundColor Yellow
+        $distros = wsl -l --quiet 2>$null
+        foreach ($d in $distros) { if ($d) { Write-Host "  Would unregister: $d" -ForegroundColor Gray } }
+        exit 0
+    }
     Write-Host "`n[CLEAN MODE] Uninstalling WSL and all distros..." -ForegroundColor Yellow
     $distros = wsl -l --quiet 2>$null
     foreach ($d in $distros) {
@@ -162,7 +172,7 @@ if ($Clean) {
 Write-Host "`n[DETECT] Host resources..." -ForegroundColor Cyan
 $hostResources = Get-HostResources
 Write-Host "  RAM: $($hostResources.RamGb)GB | Cores: $($hostResources.Cores)"
-Write-Host "  Suggested: memory=$($hostResources.SuggestedMemoryMb)GB, swap=$($hostResources.SuggestedSwapGb)GB"
+Write-Host "  Suggested: memory=$($hostResources.SuggestedMemoryGb)GB, swap=$($hostResources.SuggestedSwapGb)GB"
 
 # Determine wslconfig path
 $wslConfigPath = Join-Path $env:USERPROFILE ".wslconfig"

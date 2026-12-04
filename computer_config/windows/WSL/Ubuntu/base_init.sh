@@ -24,11 +24,6 @@ if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then
     bash "$general_tmp_dir/disable_sudo_pass.sh" "$current_user"
 fi
 
-
-
-
-
-
 sudo apt list --upgradable
 sudo apt update
 sudo apt upgrade -y

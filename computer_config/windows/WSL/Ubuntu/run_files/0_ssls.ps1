@@ -1,3 +1,25 @@
+# ============================================================
+# 0_ssls.ps1 — SSL certificates, cert refresh, apt update
+# ============================================================
+
+# --- Intent Summary (printed before admin/dry-run checks) ---
+Write-Host "`n[0_ssls] Actions:" -ForegroundColor Cyan
+$actions = @(
+    "Deploy auto-cert-update script to distro",
+    "Copy missing root certificates into distro",
+    "Trigger cert update inside distro",
+    "Reboot distro and run apt update/upgrade/autoremove"
+)
+foreach ($a in $actions) {
+    Write-Host "  - $a"
+}
+
+# Exit early in dry-run mode so no WSL ops are attempted
+if ($SCRIPT_DRY_RUN) {
+    Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
+    exit 0
+}
+
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
