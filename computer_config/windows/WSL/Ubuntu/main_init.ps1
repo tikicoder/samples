@@ -52,7 +52,7 @@ if (-not $registeredDistro) {
   # On Windows 11 (WSL build 22621+), default user is set interactively.
   $currentUser = wsl -d $distroName -e whoami 2>$null
   if ($currentUser -eq "root") {
-    Write-Host "$distroName: waiting for default user to be set..."
+    Write-Host "$($distroName): waiting for default user to be set..."
     $waitRetry = 0
     while ($waitRetry -lt 60) {
       $checkUser = wsl -d $distroName -e whoami 2>$null
@@ -63,7 +63,7 @@ if (-not $registeredDistro) {
     # Final check — if still root, prompt user to configure manually
     $currentUser = wsl -d $distroName -e whoami 2>$null
     if ($currentUser -eq "root") {
-      Write-Host "$distroName: default user not yet configured. Open WSL once to set it up:"
+      Write-Host "$($distroName): default user not yet configured. Open WSL once to set it up:"
       Write-Host "  wsl -d $distroName"
       exit 0
     }

@@ -1,4 +1,4 @@
-﻿$scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
+$scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
 
 # --- Live package detection (no admin required) ---
@@ -263,6 +263,11 @@ install-app-winget -app_name "Python.Python.3.13"
 install-app-winget -app_name "Microsoft.Bicep"
 
 # Install NuGet first (needed for PSGallery module installs below)
+
+# Tracking counters for final summary
+$install_count = 0
+$skip_count = 0
+
 powershell -Command "Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force"
 
 # Azure PowerShell modules (requires NuGet/PSGallery bootstrap)
