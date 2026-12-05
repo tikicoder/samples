@@ -552,6 +552,55 @@ EOF
   rm -f /tmp/kind-config-*.yaml
 )
 
+# Cilium — eBPF-based CNI for kind clusters (replaces kube-proxy, enables native NetworkPolicy + service mesh)
+# https://docs.cilium.io/ — zero-trust networking with visibility and performance
+(
+  set -x; cd "$(mktemp -d)" &&
+  dr curl -Lo ./cilium.tar.gz https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz &&
+  dr tar -xzf ./cilium.tar.gz &&
+  dr sudo mv ./cilium /usr/local/bin/cilium
+)
+
+# Deploy Cilium to the default kind cluster if it exists (idempotent — safe to re-run)
+if kind get clusters 2>/dev/null | grep -q "^default$"; then
+  if ! kubectl get ns cilium-system &>/dev/null; then
+    echo "[cilium] Deploying Cilium to 'default' cluster..."
+    dr cilium install --version latest --set ipam.mode=kubernetes
+    echo "[cilium] Verifying pods..."
+    dr kubectl -n cilium-system rollout status daemonset/cilium --timeout=120s
+  else
+    echo "[cilium] Cilium already deployed — skipping"
+  fi
+else
+  echo "[cilium] No default cluster yet — Cilium CLI installed, deployment deferred"
+fi
+
+# Radius — cloud-native application platform (monolith that feels like microservices)
+# https://radapp.io — modular app composition with Dapr primitives, zero-trust networking, multi-cloud
+(
+  set -x; cd "$(mktemp -d)" &&
+  dr curl -fsSL https://github.com/radius-project/radius/releases/latest/download/install.sh | bash &&
+  # Move rad CLI to /usr/local/bin if it landed in a different spot
+  dr sudo mv ~/.radius/bin/rad /usr/local/bin/rad 2>/dev/null || \
+  dr sudo cp ./rad /usr/local/bin/rad 2>/dev/null || true
+)
+
+# Install Radius platform to the default kind cluster (idempotent — safe to re-run)
+if kind get clusters 2>/dev/null | grep -q "^default$"; then
+  if ! kubectl get ns app-platform-system &>/dev/null; then
+    echo "[radius] Installing Radius platform to 'default' cluster..."
+    dr rad init --wait
+    # Set up default kubeconfig context for local dev
+    export KUBECONFIG="$HOME/.kube/config"
+    dr sudo cp "$KUBECONFIG" /etc/rancher/k3s/k3s.yaml 2>/dev/null || true
+    echo "[radius] Radius platform installed and configured"
+  else
+    echo "[radius] Radius platform already installed — skipping init"
+  fi
+else
+  echo "[radius] No default cluster yet — rad CLI installed, deployment deferred"
+fi
+
 # https://github.com/Azure/kubectl-aks
 kubectl krew install aks
 
