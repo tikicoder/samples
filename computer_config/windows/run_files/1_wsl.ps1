@@ -1,4 +1,12 @@
-﻿$scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
+﻿param([switch]$Apply)
+
+# Defaults to dry-run (no changes). Pass -Apply to execute.
+
+param([switch]$Apply)
+
+# Defaults to dry-run (no changes). Pass -Apply to execute.
+
+$scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
 # Source shared INI parser helper (DRY — replaces duplicate inline parsers)
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\wsl\helpers\ini-parser.ps1")"
@@ -98,8 +106,8 @@ if (Test-Path $userOverridePath) {
 
 Write-Host "`n  Total pending actions: $($pending) of $($pending + $done)" -ForegroundColor Yellow
 
-# Exit early in dry-run mode so no admin-required ops are attempted
-if ($SCRIPT_DRY_RUN) {
+# Exit early unless -Apply is passed
+if (-not $Apply.IsPresent) {
     Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
     exit 0
 }
@@ -109,6 +117,8 @@ if (-not $is_admin_context) {
     Ensure-Admin -ScriptPath "$($scriptPath_init)\$($MyInvocation.MyCommand.Name)"
     exit
 }
+
+# --- WSL feature detection and install (idempotent) ---
 
 # --- WSL feature detection and install (idempotent) ---
 function Test-WslInstalled {
@@ -139,7 +149,7 @@ if (-not (Test-WslInstalled)) {
 }
 
 Write-Host "Ensuring latest WSL version..."
-if ($SCRIPT_DRY_RUN) {
+if (-not $Apply.IsPresent) {
     Write-Host "  [DRY RUN] Would run: wsl --update" -ForegroundColor Magenta
 } else {
     wsl --update
@@ -172,11 +182,11 @@ if (-not $wslUpdateError) {
 }
 
 # --- Deploy .wslconfig with proper key-level merge (using shared INI parser) ---
-if ($SCRIPT_DRY_RUN) {
+if (-not $Apply.IsPresent) {
     if ((Test-Path $templatePath)) {
-        Write-Host "[DRY RUN] Would deploy/update: \$wslconfigPath from template \$templatePath" -ForegroundColor Magenta
+        Write-Host "[DRY RUN] Would deploy/update: `$wslconfigPath from template `$templatePath" -ForegroundColor Magenta
     } else {
-        Write-Host "[DRY RUN] Template not found at: \$templatePath — .wslconfig would not be deployed." -ForegroundColor Magenta
+        Write-Host "[DRY RUN] Template not found at: `$templatePath — .wslconfig would not be deployed." -ForegroundColor Magenta
     }
 } else {
     if (Test-Path $templatePath) {
@@ -203,7 +213,7 @@ if ($SCRIPT_DRY_RUN) {
                 -CurrentData $currentData `
                 -SectionsToMerge $sectionsToMerge `
                 -OutputPath $wslconfigPath `
-                -DryRun:$SCRIPT_DRY_RUN
+                -DryRun:(-not $Apply.IsPresent)
 
             if (-not $merged) {
                 Write-Host "  User opted out of auto-config — skipping .wslconfig updates." -ForegroundColor Yellow

@@ -7,6 +7,7 @@
 #   --apply    : execute all commands
 # ============================================================
 
+# Default is dry-run unless --apply is specified.
 _mode="dry-run"
 for _arg in "$@"; do
     case "$_arg" in
@@ -14,12 +15,6 @@ for _arg in "$@"; do
         --apply)   _mode="apply" ;;
     esac
 done
-
-# If called from PS wrapper, honor env var
-if [ -n "${SCRIPT_DRY_RUN:-}" ]; then
-    if [ "$SCRIPT_DRY_RUN" = "True" ]; then _mode="dry-run"; fi
-    if [ "$SCRIPT_DRY_RUN" = "False" ]; then _mode="apply"; fi
-fi
 
 if [ $# -lt 1 ]; then
     echo "Usage: $0 [--dry-run|--apply] <tmp_directory>"
@@ -33,22 +28,6 @@ dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; 
 
 if [ "$_mode" = "dry-run" ]; then
     echo "[DRY RUN] 4_apps_with_gui.sh: no changes will be written."
-fi
-
-
-if [ ! $(command -v "realpath") ]; then
-    realpath() {
-    OURPWD=$PWD
-    cd "$(dirname "$1")"
-    LINK=$(readlink "$(basename "$1")")
-    while [ "$LINK" ]; do
-        cd "$(dirname "$LINK")"
-        LINK=$(readlink "$(basename "$1")")
-    done
-    REALPATH="$PWD/$(basename "$1")"
-    cd "$OURPWD"
-    echo "$REALPATH"
-    }
 fi
 
 full_path=$(realpath $0)

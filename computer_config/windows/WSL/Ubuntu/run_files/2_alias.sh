@@ -7,6 +7,7 @@
 #   --apply    : execute all commands
 # ============================================================
 
+# Default is dry-run unless --apply is specified.
 _mode="dry-run"
 for _arg in "$@"; do
     case "$_arg" in
@@ -14,12 +15,6 @@ for _arg in "$@"; do
         --apply)   _mode="apply" ;;
     esac
 done
-
-# If called from PS wrapper, honor env var
-if [ -n "${SCRIPT_DRY_RUN:-}" ]; then
-    if [ "$SCRIPT_DRY_RUN" = "True" ]; then _mode="dry-run"; fi
-    if [ "$SCRIPT_DRY_RUN" = "False" ]; then _mode="apply"; fi
-fi
 
 if [ $# -lt 1 ]; then
     echo "Usage: $0 [--dry-run|--apply] <tmp_directory>"
@@ -108,6 +103,17 @@ fi
 if [ ! $(command -v "kubectl") ]; then
   if [ $(grep -ic "alias k=kubectl" "${user_aliases}" ) -lt 1  ]; then
     dr echo "alias k=kubectl" >> "${user_aliases}"
+  fi
+fi
+# kubectx + kubens: convenient aliases for cluster/context switching (installed as separate binaries)
+if [ $(command -v "kubectl") ] && [ $(command -v "kubectx") ]; then
+  if [ $(grep -ic "alias kctx=kubectx" "${user_aliases}" ) -lt 1  ]; then
+    dr echo "alias kctx=kubectx" >> "${user_aliases}"
+  fi
+fi
+if [ $(command -v "kubectl") ] && [ $(command -v "kubens") ]; then
+  if [ $(grep -ic "alias knsv=kubens" "${user_aliases}" ) -lt 1  ]; then
+    dr echo "alias knsv=kubens" >> "${user_aliases}"
   fi
 fi
 if [ ! $(command -v "microsoft-edge") ]; then

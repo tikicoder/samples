@@ -15,12 +15,8 @@ for _arg in "$@"; do
     esac
 done
 
-# If called from PS wrapper, honor env var
-if [ -n "${SCRIPT_DRY_RUN:-}" ]; then
-    if [ "$SCRIPT_DRY_RUN" = "True" ]; then _mode="dry-run"; fi
-    if [ "$SCRIPT_DRY_RUN" = "False" ]; then _mode="apply"; fi
-fi
 
+# Default is dry-run. Pass --apply to actually make changes.
 if [ $# -lt 1 ]; then
     echo "Usage: $0 [--dry-run|--apply] <tmp_directory>"
     exit 1

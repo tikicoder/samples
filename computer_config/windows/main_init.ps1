@@ -52,11 +52,8 @@
 
 
 $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
-# Default is DryRun; only set to false when -Apply is passed
-$SCRIPT_DRY_RUN = -not $Apply.IsPresent
 
-# Pass dry-run flag as env var so all child scripts inherit it
-$env:SCRIPT_DRY_RUN = $SCRIPT_DRY_RUN.ToString()
+$is_dry_run = -not $Apply.IsPresent
 
 # Show help if requested
 if ($Help) {
@@ -75,7 +72,7 @@ function Test-PwshAvailable {
 }
 
 function Install-PwshAndRelaunch {
-    if ($SCRIPT_DRY_RUN) {
+    if ($is_dry_run) {
         Write-Host "`n[POWERSHELL] pwsh not detected — would install via winget and re-launch under pwsh." -ForegroundColor Magenta
         Write-Host "[DRY RUN] Continuing with current shell (powershell.exe)." -ForegroundColor Gray
         return $false # can't re-launch in dry-run, just warn and continue
@@ -112,7 +109,7 @@ function Install-PwshAndRelaunch {
 }
 
 # --- Skip all host-switching checks in dry-run mode — just run as-is ---
-if ($SCRIPT_DRY_RUN) {
+if ($is_dry_run) {
     Write-Host "[DRY RUN] Not running as Administrator — child scripts will show their intent summaries but skip actual actions." -ForegroundColor Magenta
 } else {
     # Detect PowerShell version and ensure pwsh before proceeding with admin check
@@ -231,7 +228,7 @@ Write-Host ("=" * 60)
 
 # --- Handle -Reset and -Clean flags (NEVER run in dry-run mode) ---
 if ($Reset) {
-    if ($SCRIPT_DRY_RUN) {
+    if ($is_dry_run) {
         Write-Host "`n[RESET MODE] Dry-run: would unregister distro '$($general_defaults.main_distro)'" -ForegroundColor Yellow
         exit 0
     }
@@ -242,7 +239,7 @@ if ($Reset) {
 }
 
 if ($Clean) {
-    if ($SCRIPT_DRY_RUN) {
+    if ($is_dry_run) {
         Write-Host "`n[CLEAN MODE] Dry-run: would uninstall WSL and unregister all distros" -ForegroundColor Yellow
         $distros = wsl -l --quiet 2>$null
         foreach ($d in $distros) { if ($d) { Write-Host "  Would unregister: $d" -ForegroundColor Gray } }
@@ -277,7 +274,7 @@ if ((Test-Path $wslConfigPath) -and (-not $Memory) -and (-not $Processors) -and 
     $finalProcessors = if ($Processors) { $Processors } else { "-1" }
 
     Write-Host "`n[GENERATE] Creating .wslconfig (memory=${finalMemory}GB, swap=${finalSwap}GB, processors=$finalProcessors)" -ForegroundColor Cyan
-    if (-not $SCRIPT_DRY_RUN) {
+    if (-not $is_dry_run) {
         New-WslConfigFromHost -WslConfigPath $wslConfigPath -MemoryGb $finalMemory -Processors $finalProcessors -SwapGb $finalSwap
     } else {
         Write-Host "  [DRY RUN] Would create: $wslConfigPath" -ForegroundColor Magenta
@@ -296,7 +293,7 @@ foreach ($file in (Get-ChildItem "$($run_files_dir)/*.ps1" -File | Sort-Object -
     try {
         & $file.FullName
         $exitCode = if ($?) { 0 } else { $LASTEXITCODE }
-        if ($exitCode -eq 0 -or $SCRIPT_DRY_RUN) {
+        if ($exitCode -eq 0 -or $is_dry_run) {
             Write-Host "[$name] Completed." -ForegroundColor Green
         } else {
             Write-Host "[$name] Non-zero exit code: $exitCode" -ForegroundColor Yellow

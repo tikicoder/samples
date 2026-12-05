@@ -1,3 +1,5 @@
+param([switch]$Apply)
+
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
 # --- Intent Summary (printed before execution) ---
@@ -6,8 +8,8 @@ Write-Host "  - Deploy alias helper script to distro" -ForegroundColor Gray
 Write-Host "  - Configure bashrc aliases for gh, terraform, kubectl, browsers" -ForegroundColor Gray
 Write-Host "  - Source .bashrc and .bashrc_alias to apply changes" -ForegroundColor Gray
 
-# Exit early in dry-run mode so no WSL ops are attempted
-if ($SCRIPT_DRY_RUN) {
+# Exit early unless -Apply is passed
+if (-not $Apply.IsPresent) {
     Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
     exit 0
 }

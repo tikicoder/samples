@@ -1,19 +1,65 @@
 param(
-    [switch]$Apply
+    [switch]$Apply,
+    [switch]$Help
 )
 
-$scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
+# Default is dry-run unless -Apply is specified.
 
-# Default is dry-run. Set -Apply to actually make changes.
-if ($Apply.IsPresent) {
-    $SCRIPT_DRY_RUN = $false  # apply mode via explicit switch
-} else {
-    $SCRIPT_DRY_RUN = $true   # dry-run by default (safe)
-    Write-Host "[DRY RUN] No changes will be written." -ForegroundColor Magenta
+if ($Help.IsPresent) {
+    Write-Host @"
+SYNOPSIS
+    Setup and configure a WSL Ubuntu distro with development tooling.
+
+DESCRIPTION
+    This script registers (or confirms) the main WSL distro, populates
+    temporary files, deploys /etc/wsl.conf, and runs idempotent init
+    scripts.
+
+PARAMETERS
+    -Apply          Actually make changes instead of showing what would happen.
+    -Help           Show this help message and exit.
+
+EXAMPLES
+    .\main_init.ps1                        # dry-run (default)
+    .\main_init.ps1 -Apply                 # execute all changes
+    .\main_init.ps1 -Help                  # show this help
+
+DRY-RUN / APPLY
+    Without -Apply the script prints "[DRY RUN] Would: ..." for every
+    actionable command without modifying anything.  Pass -Apply to apply
+    the changes.
+"@
+    exit 0
 }
 
-# Propagate to child shell scripts (override if they want to opt out of their own default)
-$env:SCRIPT_DRY_RUN = ($SCRIPT_DRY_RUN).ToString()
+# Resolve the script's directory to an absolute path (prevents Split-Path from
+# collapsing '.' to '' when called via relative paths, which breaks walk-up logic).
+$scriptPath_raw = Split-Path -Parent $MyInvocation.MyCommand.Definition
+
+# If Split-Path returned an empty string (happens on WSL UNC paths like \\wsl.localhost\...),
+# or if the path is a bare '.', use the current working directory as the anchor instead.
+if ([string]::IsNullOrWhiteSpace($scriptPath_raw) -or $scriptPath_raw -eq '.') {
+    # Get-Item on '.' gives a full FileSystem provider path without UNC prefixes
+    $scriptPath_init_mainset = (Get-Item .).FullName
+} else {
+    # Try to normalize: if Split-Path produced something that contains '..' or is relative,
+    # convert it via Get-Item; otherwise use as-is.
+    $scriptPath_init_mainset = $scriptPath_raw
+    # Handle relative path expansion for consistency
+    try {
+        $normalized = (Get-Item $scriptPath_init_mainset).FullName
+        if ($normalized) { $scriptPath_init_mainset = $normalized }
+    } catch {
+        # If Get-Item fails (e.g., UNC path not fully resolved), keep original
+    }
+}
+
+# Default is dry-run unless -Apply is specified.
+if ($Apply.IsPresent) {
+    Write-Host "[APPLY] Changes will be written." -ForegroundColor Yellow
+} else {
+    Write-Host "[DRY RUN] No changes will be written." -ForegroundColor Magenta
+}
 
 . "$(Join-Path -Path $scriptPath_init_mainset -ChildPath "general\defaults.ps1")"
 # Source shared INI parser helper (DRY — replaces duplicate inline parsers)
@@ -76,26 +122,44 @@ if (-not $registeredDistro) {
 wsl --set-default $distroName
 
 Wait-Distro-Start -Distro $distroName
-Ensure-TempDirectory-Populated `
-  -Distro $distroName `
-  -rootPath $general_defaults.root_path `
-  -wslSharePath $general_defaults.wsl_share_path `
-  -tmpDirectoryPath $general_defaults.tmp_directory `
-  -scriptPathInitMainset $scriptPath_init_mainset
+$TEMP_DIR_WAS_CREATED = $false
+try {
+    Ensure-TempDirectory-Populated `
+      -Distro $distroName `
+      -rootPath $general_defaults.root_path `
+      -wslSharePath $general_defaults.wsl_share_path `
+      -tmpDirectoryPath $general_defaults.tmp_directory `
+      -scriptPathInitMainset $scriptPath_init_mainset
+} catch {
+    Write-Warning "Failed to populate temp directory: $_"
+    # In dry-run mode, don't exit on error — continue with whatever we have
+    if (-not $Apply.IsPresent) { throw }
+}
 
 # Get user info from the main distro
 $local_user = $(wsl -d $distroName -e whoami)
 
 # Run base init script (idempotent — each step inside checks for existing state)
-if ($SCRIPT_DRY_RUN) {
-  Write-Host "[DRY RUN] Would run: base_init.sh" -ForegroundColor Magenta
-} else {
-  wsl -d $distroName -e bash "$($general_defaults.tmp_directory)/base_init.sh" "$($general_defaults.tmp_directory)"
-}
+# Always run it in both dry-run and apply mode so scripts can validate setup logic.
+$dryRunArg = if ($Apply.IsPresent) { "--apply" } else { "--dry-run" }
+wsl -d $distroName bash "$($general_defaults.tmp_directory)/base_init.sh" "$dryRunArg" "$($general_defaults.tmp_directory)"
 
 # --- Deploy /etc/wsl.conf (idempotent with key-level merge using shared helper) ---
 $wslConfPath = "/etc/wsl.conf"
-$templatePath = Join-Path $scriptPath_init_mainset "..\general\wsl\config\wsl.conf"
+
+# Resolve template path relative to the Windows root dir.
+# [System.IO.Path]::GetFullPath() cannot normalize ".." across WSL/Windows UNC boundaries,
+# and Split-Path -Parent on a WSL root collapses unexpectedly.  Go up two explicit levels.
+$parent1 = Split-Path $scriptPath_init_mainset -Parent   # .../WSL
+$parent2 = Split-Path $parent1 -Parent                    # .../windows (or UNC root)
+
+# If parent2 is still a WSL root (e.g. \\wsl.localhost\ubuntu\home\rtshadow\projects\git\tikicoder\samples\samples\computer_config),
+# walk up one more level until we find the "windows" folder that contains "general".
+$windowsRoot = $parent2
+if (-not (Test-Path (Join-Path $windowsRoot "general"))) {
+    $windowsRoot = Split-Path $windowsRoot -Parent
+}
+$templatePath = Join-Path $windowsRoot "general\wsl\config\wsl.conf"
 
 # Check if wsl.conf exists in the distro and read it using shared helper
 $tempWslConfPath = Join-Path $env:TEMP "wsl_conf_current"
@@ -121,7 +185,7 @@ $mergedContent = Merge-IniFile `
 if (-not $mergedContent) {
   Write-Host "  ⏭ wsl.conf merge skipped (user opted out)" -ForegroundColor Yellow
 } else {
-  if ($SCRIPT_DRY_RUN) {
+  if (-not $Apply.IsPresent) {
     Write-Host "[DRY RUN] Would write merged /etc/wsl.conf" -ForegroundColor Magenta
   } else {
     $mergedContent | wsl -d $distroName bash -c "cat > /etc/wsl.conf"
@@ -129,27 +193,38 @@ if (-not $mergedContent) {
   }
 }
 
-wsl --terminate $distroName
-Wait-Distro-Start -Distro $distroName
-Ensure-TempDirectory-Populated `
-  -Distro $distroName `
-  -rootPath $general_defaults.root_path `
-  -wslSharePath $general_defaults.wsl_share_path `
-  -tmpDirectoryPath $general_defaults.tmp_directory `
-  -scriptPathInitMainset $scriptPath_init_mainset
-  
-# Run distro-specific setup scripts in order
-if (-not $SCRIPT_DRY_RUN) {
-  $files_copy = $(Get-ChildItem "$($scriptPath_init_mainset)/run_files/*.ps1" -File | Sort-Object -Property Name)
-  foreach ( $file in $files_copy){
-    Write-Host "Running $($file.Name)"
-    Unblock-File $file.FullName 
-    # Propagate SCRIPT_DRY_RUN to child scripts via environment variable
-    $env:SCRIPT_DRY_RUN = $SCRIPT_DRY_RUN
-    & $file.FullName 
-  }
+if (-not $Apply.IsPresent) {
+  Write-Host "[DRY RUN] Would terminate and restart distro $distroName" -ForegroundColor Magenta
 } else {
-  Write-Host "[DRY RUN] Would run distro-specific scripts" -ForegroundColor Magenta
+  wsl --terminate $distroName
+  Wait-Distro-Start -Distro $distroName
+}
+
+if ($Apply.IsPresent) {
+  Ensure-TempDirectory-Populated `
+    -Distro $distroName `
+    -rootPath $general_defaults.root_path `
+    -wslSharePath $general_defaults.wsl_share_path `
+    -tmpDirectoryPath $general_defaults.tmp_directory `
+    -scriptPathInitMainset $scriptPath_init_mainset
+}
+
+# Run distro-specific setup scripts in order (each child script receives -Apply when changes are requested)
+$files_copy = $(Get-ChildItem "$($scriptPath_init_mainset)/run_files/*.ps1" -File | Sort-Object -Property Name)
+foreach ($file in $files_copy){
+  Write-Host "Running $($file.Name)"
+  Unblock-File $file.FullName 
+  if ($Apply.IsPresent) {
+    & $file.FullName -Apply
+  } else {
+    & $file.FullName
+  }
+}
+
+# Clean up temp files in WSL (only if they were created and we're not in dry-run)
+if ($TEMP_DIR_WAS_CREATED -eq $true -and $Apply.IsPresent) {
+    Write-Host "`n[Tidy] Removing temporary directory from distro: $($general_defaults.tmp_directory)" -ForegroundColor Gray
+    wsl -d $distroName rm -rf "$($general_defaults.tmp_directory)"
 }
 
 Write-Host "Base Setup Complete. Go forth!!!"

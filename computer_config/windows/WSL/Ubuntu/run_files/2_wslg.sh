@@ -7,6 +7,7 @@
 #   --apply    : execute all commands
 # ============================================================
 
+# Default is dry-run unless --apply is specified.
 _mode="dry-run"
 for _arg in "$@"; do
     case "$_arg" in
@@ -14,12 +15,6 @@ for _arg in "$@"; do
         --apply)   _mode="apply" ;;
     esac
 done
-
-# If called from PS wrapper, honor env var
-if [ -n "${SCRIPT_DRY_RUN:-}" ]; then
-    if [ "$SCRIPT_DRY_RUN" = "True" ]; then _mode="dry-run"; fi
-    if [ "$SCRIPT_DRY_RUN" = "False" ]; then _mode="apply"; fi
-fi
 
 if [ $# -lt 1 ]; then
     echo "Usage: $0 [--dry-run|--apply] <tmp_directory>"
@@ -35,7 +30,7 @@ if [ "$_mode" = "dry-run" ]; then
     echo "[DRY RUN] 2_wslg.sh: no changes will be written."
 fi
 
-source "${HOME}/.local/python/bin/activate" 
+source "${HOME}/.local/python/bin/activate"
 
 user_name=$(whoami)
 user_home="/home/${user_name}"

@@ -1,3 +1,7 @@
+param([switch]$Apply)
+
+# Defaults to dry-run (no changes). Pass -Apply to execute.
+
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
 
@@ -176,8 +180,8 @@ foreach ($e in $extras) {
     Write-Host "    - $e" -ForegroundColor DarkGray
 }
 
-# Exit early in dry-run mode so no admin-required ops are attempted
-if ($SCRIPT_DRY_RUN) {
+# Exit early unless -Apply is passed
+if (-not $Apply.IsPresent) {
     Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
     exit 0
 }
@@ -191,15 +195,42 @@ if (-not $is_admin_context) {
 # Track apps managed by this script for targeted upgrades later
 $managed_apps = @()
 
+# --- Check if package is installed (query with --scope any to catch both) ---
+function Test-PackageInstalled {
+    param([string]$Id)
+    try {
+        $result = & winget list --id $Id --scope any 2>&1 | Out-String
+        return ($null -ne $result) -and (-not [string]::IsNullOrWhiteSpace($result.Trim()))
+    } catch { return $false }
+}
+
 function install-app-winget() {
     param([string]$app_name)
-    write-host "Installing - $($app_name)"
-    if ([string]::IsNullOrWhiteSpace($($(winget upgrade -e --id $app_name --scope user).trim().tolower() -match "no installed package found"))) {
-        write-host "$app_name already installed"
+
+    # Microsoft.dotNetFramework is built into Windows, not a winget package
+    if ($app_name -eq "Microsoft.dotNetFramework") {
+        write-host "Skipping - $($app_name) — bundled with Windows" -ForegroundColor DarkGray
         return
     }
-    write-host "$app_name Installing"
-    winget install -e --id $app_name -s winget --accept-source-agreements --accept-package-agreements --scope user
+
+    write-host "Installing - $($app_name)" -ForegroundColor White
+
+    # Determine installed scope for this package
+    $scope = Get-WinGetPackageScope -Id $app_name
+    if ($scope -eq 'system') {
+        Write-Host "  [Scope: System]" -ForegroundColor Gray
+    } else {
+        Write-Host "  [Scope: User or mixed]" -ForegroundColor Gray
+    }
+
+    # Check if already installed using the same scope detection
+    if (Test-PackageInstalled -Id $app_name) {
+        write-host "$app_name already installed" -ForegroundColor DarkGreen
+        return
+    }
+
+    # Install with --scope any so winget picks the right installer (MSI vs EXE, user vs system)
+    winget install -e --id $app_name -s winget --accept-source-agreements --accept-package-agreements --scope any
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Failed to install $app_name (exit code: $LASTEXITCODE)"
     } else {

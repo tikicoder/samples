@@ -15,12 +15,6 @@ for _arg in "$@"; do
     esac
 done
 
-# If called from PS wrapper, honor env var
-if [ -n "${SCRIPT_DRY_RUN:-}" ]; then
-    if [ "$SCRIPT_DRY_RUN" = "True" ]; then _mode="dry-run"; fi
-    if [ "$SCRIPT_DRY_RUN" = "False" ]; then _mode="apply"; fi
-fi
-
 if [ $# -lt 1 ]; then
     echo "Usage: $0 [--dry-run|--apply] <tmp_directory>"
     exit 1
@@ -436,6 +430,15 @@ echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.
 dr sudo apt-get update
 dr sudo apt-get install -y kubectl
 
+# kind — run local Kubernetes clusters using Docker containers
+# Official install: https://kind.sigs.k8s.io/docs/user/quick-start/
+(
+  set -x; cd "$(mktemp -d)" &&
+  curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.25.0/kind-linux-$(uname -m) &&
+  chmod +x ./kind &&
+  dr sudo mv ./kind /usr/local/bin/kind
+)
+
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
 if [ $(grep -ic "source <(kubectl completion bash)" "${user_bash_file}" ) -lt 1  ]; then
   dr echo "" >> "${user_bash_file}"
@@ -476,10 +479,78 @@ if [ "$_mode" = "apply" ]; then
   exec bash
 fi
 
-# kubectx + kubens: Power tools for kubectl
-# https://github.com/ahmetb/kubectx
-kubectl krew install ctx
-kubectl krew install ns
+# kubectx + kubens: Power tools for kubectl (as separate binaries, not krew plugins)
+# https://github.com/ahmetb/kubectx — installed as standalone scripts for reliability
+(
+  set -x; cd "$(mktemp -d)" &&
+  dr curl -Lo ./kubectx https://raw.githubusercontent.com/ahmetb/kubectx/master/kubectx &&
+  dr curl -Lo ./kubens https://raw.githubusercontent.com/ahmetb/kubectx/master/kubens &&
+  dr chmod +x ./kubectx ./kubens &&
+  dr sudo mv ./kubectx /usr/local/bin/kubectx &&
+  dr sudo mv ./kubens /usr/local/bin/kubens
+)
+
+# kind cluster defaults — create default based on system resources with user override support
+# Config template: general/wsl/config/kind-config.yaml (base) + ~/.local/config/kind-config-user.yaml (user override, takes precedence)
+(
+  # Detect system specs for resource defaults
+  cpu_count=$(nproc 2>/dev/null || echo "4")
+  mem_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}' 2>/dev/null || echo "8388608")
+  mem_gb=$((mem_kb / 1024 / 1024))
+
+  # Determine which config to use (user override takes precedence if it exists)
+  user_config="$HOME/.local/config/kind-config-user.yaml"
+  if [ -f "$user_config" ]; then
+    kind_config_path="$user_config"
+  else
+    # Resolve template path from script location going up the tree
+    script_dir="$(dirname "$(readlink -f "$0")")"
+    parent1="$(dirname "$script_dir")"
+    parent2="$(dirname "$parent1")"
+    parent3="$(dirname "$parent2")"
+
+    for candidate in \
+      "$parent3/general/wsl/config/kind-config.yaml" \
+      "$parent2/general/wsl/config/kind-config.yaml"; do
+      if [ -f "$candidate" ]; then
+        kind_config_path="$candidate"
+        break
+      fi
+    done
+
+    # Fallback: inline defaults if template not found anywhere
+    if [ -z "${kind_config_path:-}" ] || [ ! -f "$kind_config_path" ]; then
+      kind_config_path="/tmp/kind-config-default.yaml"
+      cat > "$kind_config_path" << 'EOF'
+apiVersion: kind.x-k8s.io/v1alpha4
+kind: Cluster
+name: default
+nodes:
+- role: control-plane
+  extraPortMappings:
+  - containerPort: 80
+    hostPort: 80
+    protocol: TCP
+  - containerPort: 443
+    hostPort: 443
+    protocol: TCP
+EOF
+    fi
+  fi
+
+  # Create default cluster if it doesn't already exist (idempotent)
+  if ! kind get clusters 2>/dev/null | grep -q "^default$"; then
+    echo "[kind] Creating default cluster (detected: CPU=$cpu_count, RAM=${mem_gb}GB)..."
+    dr kind create cluster \
+      --name default \
+      --config "$kind_config_path" \
+      --wait 120
+  else
+    echo "[kind] Default cluster already exists — skipping creation"
+  fi
+
+  rm -f /tmp/kind-config-*.yaml
+)
 
 # https://github.com/Azure/kubectl-aks
 kubectl krew install aks

@@ -16,18 +16,12 @@ for _arg in "$@"; do
     esac
 done
 
-# If called from PS wrapper, honor env var
-if [ -n "${SCRIPT_DRY_RUN:-}" ]; then
-    if [ "$SCRIPT_DRY_RUN" = "True" ]; then _mode="dry-run"; fi
-    if [ "$SCRIPT_DRY_RUN" = "False" ]; then _mode="apply"; fi
-fi
-
 if [ $# -lt 1 ]; then
     echo "Usage: $0 [--dry-run|--apply] <tmp_directory>"
     exit 1
 fi
 
-general_tmp_dir="$1"
+general_tmp_dir="$2"
 
 # Helper: print what would happen in dry-run, or execute the command
 dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
@@ -59,7 +53,7 @@ if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then
     dr bash "$general_tmp_dir/disable_sudo_pass.sh" "$current_user"
 fi
 
-sudo apt list --upgradable 2>/dev/null || true
+dr sudo apt list --upgradable 2>/dev/null || true
 dr sudo apt update
 dr sudo apt upgrade -y
 
@@ -70,7 +64,7 @@ dr sudo apt -y install "python$(python3 -c 'import sys; print(f"{sys.version_inf
 dr sudo apt install -y --fix-missing dos2unix
 
 mkdir -p "${HOME}/.local/bin"
-sudo chown -R $current_user:$current_user "${HOME}/.local"
+dr sudo chown -R $current_user:$current_user "${HOME}/.local"
 
 # This is creating a local python environment I can use as the user (idempotent)
 venv_path="${HOME}/.local/python"
@@ -80,24 +74,32 @@ if [ ! -d "${venv_path}" ] || [ -z "$(ls -A ${venv_path} 2>/dev/null)" ]; then
 else
     echo "Python venv already exists, skipping: ${venv_path}"
 fi
-sudo chown -R $current_user:$current_user "${venv_path}" 
-source "${venv_path}/bin/activate" 
+dr sudo chown -R $current_user:$current_user "${venv_path}"
+if [ "$_mode" = "dry-run" ]; then
+    echo "[DRY RUN] Would source: ${venv_path}/bin/activate"
+else
+    source "${venv_path}/bin/activate"
+fi
 
 if [ ! -f "${HOME}/.local/python/pip.conf" ]; then
-    dr echo "[install]" | sudo tee "${HOME}/.local/python/pip.conf"
-    dr echo "user = false" | sudo tee -a "${HOME}/.local/python/pip.conf"
-    dr echo "" | sudo tee -a  "${HOME}/.local/python/pip.conf"
+    if [ "$_mode" = "dry-run" ]; then
+        echo "[DRY RUN] Would create ${HOME}/.local/python/pip.conf"
+    else
+        echo "[install]" | sudo tee "${HOME}/.local/python/pip.conf" > /dev/null
+        echo "user = false" | sudo tee -a "${HOME}/.local/python/pip.conf" > /dev/null
+        echo "" | sudo tee -a  "${HOME}/.local/python/pip.conf" > /dev/null
+    fi
 fi
 
 dr python3 -m pip install certifi
 
 if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then
-    mv "$general_tmp_dir/disable_sudo_pass.sh" ~/.local/bin/disable_sudo_pass
+    dr mv "$general_tmp_dir/disable_sudo_pass.sh" ~/.local/bin/disable_sudo_pass
     dr sudo chown ${current_user}:${current_user} ~/.local/bin/disable_sudo_pass
     dr sudo chmod 750 ~/.local/bin/disable_sudo_pass
 fi
 
-mv "$general_tmp_dir/download_release_github.sh" ~/.local/bin/download_release_github
+dr mv "$general_tmp_dir/download_release_github.sh" ~/.local/bin/download_release_github
 dr sudo chown ${current_user}:${current_user} ~/.local/bin/download_release_github
 dr sudo chmod 750 ~/.local/bin/download_release_github
 

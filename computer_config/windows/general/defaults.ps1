@@ -28,7 +28,11 @@ function Ensure-Admin {
   exit
 }
 
-$root_path_computer_config = Resolve-Path -Path $(Join-Path -Path $scriptPath_init_generalmain -ChildPath "../../")
+# Resolve the root path by going up one level from this script's directory, normalizing .. components.
+$root_path_computer_config = Split-Path -Parent $scriptPath_init_generalmain
+# Normalize any '..' in the path to avoid doubled segments like 'general\..\general'
+$resolvedRoot = try { (Get-Item $root_path_computer_config).FullName } catch { $null }
+if ($resolvedRoot) { $root_path_computer_config = $resolvedRoot }
 $root_path_samples =  Resolve-Path -Path $(Join-Path -Path $root_path_computer_config -ChildPath "../")
 $is_admin_context = validate-user-admin-context
 
@@ -72,16 +76,54 @@ function Ensure-TempDirectory-Populated()
     [string]$scriptPathInitMainset
   )
   
+  $waitRetry = 0
   while(-not (Test-Path -Path "$($wslSharePath)\$Distro$($tmpDirectoryPath)")){
-    Write-Host "Directory Missing - Distro: $($Distro) - Path: $( $tmpDirectoryPath)"
-    wsl -d $Distro -e mkdir -p "$($tmpDirectoryPath)"
+    if ($waitRetry -eq 0) {
+      Write-Host "Directory Missing - Distro: $($Distro) - Path: $( $tmpDirectoryPath)"
+    }
+    $waitRetry++
+    wsl -d $Distro -e mkdir -p "$($tmpDirectoryPath)" 2>$null
+    Start-Sleep -Milliseconds 500
+    if ($waitRetry -gt 60) {
+      Write-Warning "Timed out waiting for directory: $($wslSharePath)\$Distro$tmpDirectoryPath"
+      break
+    }
   }
   Write-Host "Directory Exists - Distro: $($Distro) - Path: $( $tmpDirectoryPath)"
  
 
-  Copy-item -Path $(Join-Path -Path $rootPath -ChildPath "general\wsl\scripts\*.sh") -Destination "\\wsl$\$($Distro)$($tmpDirectoryPath)\"
+  # PowerShell's Copy-Item cannot access \\wsl$ paths directly — use wsl to copy from Windows side.
+  $winScripts = Join-Path -Path $rootPath -ChildPath "general\wsl\scripts\*.sh"
+  # Normalize the root path to avoid doubled '..' segments (e.g., 'general\..\general')
+  $normalizedRoot = try { (Get-Item $rootPath).FullName } catch { $null }
+  if ($normalizedRoot) { $rootPath = $normalizedRoot }
+  $winScripts = Join-Path -Path $rootPath -ChildPath "general\wsl\scripts\*.sh"
+  
+  # Filter out scripts that are no longer needed or not called by any run_files script
+  $excludedScripts = @("user_docker_init.sh")
+  
+  Write-Host "Copying scripts from: $winScripts -> //wsl.localhost/$($Distro)$($tmpDirectoryPath)/"
+  $winFiles = Get-ChildItem $winScripts -ErrorAction SilentlyContinue | Where-Object {
+    $excludedScripts -notcontains $_.Name
+  }
+  foreach ($f in $winFiles) {
+    # Fix CRLF on the Windows source file before copying to WSL (avoids WSL path/escaping issues)
+    $content = [System.IO.File]::ReadAllText($f.FullName).Replace("`r", "")
+    [System.IO.File]::WriteAllText($f.FullName, $content, [System.Text.UTF8Encoding]::new($false))
+    
+    $outPath = "//wsl.localhost/$($Distro)$($tmpDirectoryPath)/$($f.Name)"
+    Copy-Item -Path $f.FullName -Destination $outPath -Force
+    Write-Host "  Copied: $($f.Name)"
+  }
 
-  Copy-item -Path $(Join-Path -Path $scriptPathInitMainset -ChildPath "base_init.sh") -Destination "\\wsl$\$($Distro)$($tmpDirectoryPath)\base_init.sh"
+  $winBaseInit = Join-Path -Path $scriptPathInitMainset -ChildPath "base_init.sh"
+  # Fix CRLF on base_init.sh before copying (same reason)
+  $content = [System.IO.File]::ReadAllText($winBaseInit).Replace("`r", "")
+  [System.IO.File]::WriteAllText($winBaseInit, $content, [System.Text.UTF8Encoding]::new($false))
+  
+  $outBaseInit = "//wsl.localhost/$($Distro)$($tmpDirectoryPath)/base_init.sh"
+  Write-Host "Copying base_init.sh from: $winBaseInit -> $outBaseInit"
+  Copy-Item -Path $winBaseInit -Destination $outBaseInit -Force
 }
 
 function Wait-Distro-Start()
@@ -177,6 +219,7 @@ function Load-Settings(){
 
 
 $general_defaults = Load-Settings -path_to_settings $(Join-Path -Path $scriptPath_init_generalmain -ChildPath "defaults.json")
+if (-not $general_defaults) { $general_defaults = @{} }
 $general_defaults.root_path = $(Join-Path -Path $scriptPath_init_generalmain -ChildPath "..\")
 $general_defaults.repo_root = $(Join-Path -Path $scriptPath_init_generalmain -ChildPath "..\..\..\")
-$general_defaults.main_distro = ""
+if (-not $general_defaults.main_distro) { $general_defaults.main_distro = "Ubuntu" }  # default if JSON is missing/empty

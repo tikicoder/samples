@@ -1,3 +1,7 @@
+param([switch]$Apply)
+
+# Defaults to dry-run (no changes). Pass -Apply to execute.
+
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
 
@@ -12,8 +16,8 @@ foreach ($a in $actions) {
     Write-Host "  - $a"
 }
 
-# Exit early in dry-run mode so no admin-required ops are attempted
-if ($SCRIPT_DRY_RUN) {
+# Exit early unless -Apply is passed
+if (-not $Apply.IsPresent) {
     Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
     exit 0
 }

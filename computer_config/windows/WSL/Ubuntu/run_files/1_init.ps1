@@ -1,3 +1,5 @@
+param([switch]$Apply)
+
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
 # --- Intent Summary (printed before execution) ---
@@ -7,8 +9,8 @@ Write-Host "  - Deploy wsl.conf template to distro" -ForegroundColor Gray
 Write-Host "  - Execute base_init.sh inside the WSL distro" -ForegroundColor Gray
 Write-Host "  - Clean up temporary files" -ForegroundColor Gray
 
-# Exit early in dry-run mode so no WSL ops are attempted
-if ($SCRIPT_DRY_RUN) {
+# Exit early unless -Apply is passed
+if (-not $Apply.IsPresent) {
     Write-Host "`n  [DRY RUN] Would skip all above actions." -ForegroundColor Magenta
     exit 0
 }
