@@ -1,4 +1,4 @@
-param([switch]$Apply)
+﻿param([switch]$Apply)
 
 # Defaults to dry-run (no changes). Pass -Apply to execute.
 
@@ -234,7 +234,7 @@ function install-app-winget() {
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Failed to install $app_name (exit code: $LASTEXITCODE)"
     } else {
-        $managed_apps += $app_name
+        $script:managed_apps += $app_name
     }
 }
 
@@ -324,7 +324,7 @@ pwsh -Command "Install-Module -Name PowerStig -Scope CurrentUser -Force"
 if ($managed_apps.Count -gt 0) {
     Write-Host "Upgrading managed apps (${managed_apps.Count} total)..."
     foreach ($app in $managed_apps) {
-        winget upgrade -e --id $app -s winget --accept-source-agreements --accept-package-agreements --scope user 2>&1 | Out-Null
+        winget upgrade -e --id $app -s winget --accept-source-agreements --accept-package-agreements --scope any 2>&1 | Out-Null
     }
     Write-Host "Managed apps upgrade complete."
 } else {

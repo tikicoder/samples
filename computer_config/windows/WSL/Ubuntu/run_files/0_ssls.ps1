@@ -40,9 +40,16 @@ if (-not $Apply.IsPresent) {
     wsl -d $($general_defaults.main_distro) sudo chown "root:root" /usr/bin/tiki_auto_cert_update.sh
     wsl -d $($general_defaults.main_distro) sudo chmod 755 /usr/bin/tiki_auto_cert_update.sh
 
+    $mkdirRetry = 0
     while(-not (Test-Path -Path "$($general_defaults.wsl_share_path)\$($general_defaults.main_distro)$($general_defaults.tmp_directory)/missing_certs")){
         Write-Host "Directory Missing - Distro: $($($general_defaults.main_distro)) - Path: $($general_defaults.tmp_directory)/missing_certs"
         wsl -d $($general_defaults.main_distro) -e mkdir -p "$($general_defaults.tmp_directory)/missing_certs"
+        Start-Sleep -Milliseconds 500
+        $mkdirRetry++
+        if ($mkdirRetry -gt 60) {
+            Write-Warning "Timed out waiting for missing_certs directory — cert copy may be skipped."
+            break
+        }
     }
     Write-Host "Directory Exists - Distro: $($($general_defaults.main_distro)) - Path: $($general_defaults.tmp_directory)/missing_certs"
 
@@ -53,8 +60,14 @@ if (-not $Apply.IsPresent) {
     wsl --terminate $($general_defaults.main_distro)
     Wait-Distro-Start -Distro $general_defaults.main_distro
 
-    wsl -d $general_defaults.main_distro sudo apt update 
-    wsl -d $general_defaults.main_distro sudo apt upgrade -y
+    # Clear apt partial archives — a mid-download WSL restart leaves corrupt
+    # .deb fragments that cause "Hash Sum mismatch" on the next upgrade.
+    wsl -d $general_defaults.main_distro sudo rm -rf /var/cache/apt/archives/partial
+
+    wsl -d $general_defaults.main_distro sudo apt update
+    # --fix-missing lets apt skip a single still-bad package instead of aborting
+    # the whole upgrade, so a transient mirror hiccup doesn't block the rest.
+    wsl -d $general_defaults.main_distro sudo apt upgrade -y --fix-missing
     wsl -d $general_defaults.main_distro sudo apt autoremove -y
 
     Write-Host "[0_ssls] Complete" -ForegroundColor Gray

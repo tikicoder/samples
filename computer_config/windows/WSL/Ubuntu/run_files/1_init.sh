@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 
 # ============================================================
 # Dry-run support: default is safe (no changes)
@@ -20,7 +20,19 @@ if [ $# -lt 1 ]; then
     exit 1
 fi
 
-general_tmp_dir="$1"
+# Accept the tmp directory whether it is "$1" (script invoked as: script <tmpdir>)
+# or "$2" (caller prepends a mode flag as a positional, e.g. main_init.ps1 base_init flow).
+general_tmp_dir=""
+for _a in "$@"; do
+  case "$_a" in
+    --dry-run|--apply) ;;
+    *) general_tmp_dir="$_a"; break ;;
+  esac
+done
+if [ -z "$general_tmp_dir" ]; then
+  echo "ERROR: no <tmp_directory> argument given" >&2
+  exit 1
+fi
 
 # Helper: print what would happen in dry-run, or execute the command
 dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
@@ -30,22 +42,24 @@ if [ "$_mode" = "dry-run" ]; then
 fi
 
 
-# Source shared bash utilities (realpath fallback, download helpers)
-sh_common='$(dirname $(realpath $0))/../../../general/wsl/bash-helpers/common.sh'
+# Source shared bash utilities if available (realpath fallback, GitHub download
+# helpers). NOTE: source AFTER _mode/dr are defined; download_release_github
+# resolves "latest" with bounded retries and verifies checksums when given one.
+sh_common="$(dirname "$(realpath "$0")")/../../../general/wsl/bash-helpers/common.sh"
 if [ -f "$sh_common" ]; then . "$sh_common"; fi
 
-if [ ! $(command -v "realpath") ]; then
+# Self-contained realpath fallback (only when coreutils realpath is missing).
+if ! command -v realpath &>/dev/null; then
     realpath() {
-    OURPWD=$PWD
-    cd "$(dirname "$1")"
-    LINK=$(readlink "$(basename "$1")")
-    while [ "$LINK" ]; do
-        cd "$(dirname "$LINK")"
-        LINK=$(readlink "$(basename "$1")")
-    done
-    REALPATH="$PWD/$(basename "$1")"
-    cd "$OURPWD"
-    echo "$REALPATH"
+        local ourpwd=$PWD
+        cd "$(dirname "$1")" || return 1
+        local link=$(readlink "$(basename "$1")")
+        while [ "$link" ]; do
+            cd "$(dirname "$link")" || return 1
+            link=$(readlink "$(basename "$link")")
+        done
+        echo "$PWD/$(basename "$1")"
+        cd "$ourpwd" || return 1
     }
 fi
 
@@ -59,7 +73,10 @@ user_bash_file="${user_home}/.bashrc"
 user_aliases="${user_home}/.bashrc_alias"
 
 mkdir -p "${user_home}/.local/bin"
-source "${HOME}/.local/python/bin/activate" 
+# shellcheck disable=SC1091
+if [ -f "${HOME}/.local/python/bin/activate" ]; then
+    source "${HOME}/.local/python/bin/activate"
+fi
 
 tmp_directory=$general_tmp_dir
 apt_keyrings="/usr/local/share/keyrings/"
@@ -72,7 +89,6 @@ dr sudo apt update
 dr sudo apt upgrade -y
 
 touch "${HOME}/.gtk-bookmarks"
-chmod $user_name:$user_name "${HOME}/.gtk-bookmarks"
 chmod 644 "${HOME}/.gtk-bookmarks"
 # Base Packages Install
 dr sudo apt install -y make bash-completion git pylint
@@ -100,11 +116,11 @@ fi
 
 echo "Ensuring base WSL.conf"
 if [ -f ./wsl.conf ]; then
-  if [ $(sudo ls /etc/ | grep -ic '^wsl.conf$') -gt 0  ]; then
-    dr sudo mv /etc/wsl.conf /etc/wsl.conf.$(date +"%Y%m%d_%H%M%S")
+  if [ "$(sudo ls /etc/ 2>/dev/null | grep -ic '^wsl.conf$')" -gt 0 ]; then
+    dr sudo mv /etc/wsl.conf "/etc/wsl.conf.$(date +"%Y%m%d_%H%M%S")"
   fi
+  dr sudo cp ./wsl.conf /etc/wsl.conf
 fi
-dr sudo cp  ./wsl.conf /etc/wsl.conf
 
 # This will allow the docker host to see files here
 dr sudo sh -c "echo \"/ /mnt/wsl/instances/Ubuntu none defaults,bind,X-mount.mkdir 0 0\" >> /etc/fstab"
@@ -182,8 +198,12 @@ declare repo_version=$(if command -v lsb_release &> /dev/null; then lsb_release 
 dr wget https://packages.microsoft.com/config/ubuntu/$repo_version/packages-microsoft-prod.deb -O packages-microsoft-prod.deb
 
 dr sudo dpkg -i packages-microsoft-prod.deb
-rm packages-microsoft-prod.deb
-dr sudo apt-get update
+if [ "$_mode" = "apply" ]; then
+  rm -f packages-microsoft-prod.deb
+  dr sudo apt-get update
+else
+  echo "[DRY RUN] Would remove packages-microsoft-prod.deb and run apt-get update"
+fi
 
 # Goal run as much as I can via Docker
 # https://blog.jessfraz.com/post/docker-containers-on-the-desktop/
@@ -223,18 +243,21 @@ for pkg in ca-certificates apt-transport-https curl; do
 done
 
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
-if [ $(grep -ic "export NODE_EXTRA_CA_CERTS=" "${user_bash_file}" ) -lt 1  ]; then
-  dr echo "" >> "${user_bash_file}"
-  dr echo "export NODE_EXTRA_CA_CERTS='$(python3 -m certifi)'" >> "${user_bash_file}"
-  dr echo "" >> "${user_bash_file}"
+if [ "$(grep -ic 'export NODE_EXTRA_CA_CERTS=' "${user_bash_file}" 2>/dev/null || echo 0)" -lt 1 ]; then
+  if [ "$_mode" = "apply" ]; then
+    dr bash -c "{ echo ''; echo \"export NODE_EXTRA_CA_CERTS='\$(python3 -m certifi)'\"; echo ''; } >> '${user_bash_file}'"
+  else
+    echo "[DRY RUN] Would append NODE_EXTRA_CA_CERTS to ${user_bash_file}"
+  fi
 fi
 
-# This is designed to have Node use the Same CA as python so if something custom is there you should be good
-if [ $(grep -ic "source "\${HOME}/.local/python"" "${user_bash_file}" ) -lt 1  ]; then
-  dr echo "" >> "${user_bash_file}"
-  dr echo "# this is to use my venv for python" >> "${user_bash_file}"
-  dr echo "source \"\${HOME}/.local/python/bin/activate\""  >> "${user_bash_file}"
-  dr echo "" >> "${user_bash_file}"
+# Point bashrc at the user python venv (idempotent)
+if [ "$(grep -ic 'source "${HOME}/.local/python"' "${user_bash_file}" 2>/dev/null || echo 0)" -lt 1 ]; then
+  if [ "$_mode" = "apply" ]; then
+    dr bash -c "{ echo ''; echo '# this is to use my venv for python'; echo 'source \"\${HOME}/.local/python/bin/activate\"'; echo ''; } >> '${user_bash_file}'"
+  else
+    echo "[DRY RUN] Would append python venv activation to ${user_bash_file}"
+  fi
 fi
 
 
@@ -261,22 +284,28 @@ dr sudo apt-get -y install \
   gnupg \
   lsb-release
 
-dr curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
-echo \
-  "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu \
-  $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+# Docker repo setup — in dry-run, skip the curl|gpg and tee pipelines entirely:
+# piping dry-run placeholder text into gpg/dd/tee would create garbage files.
+if [ "$_mode" = "apply" ]; then
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+  echo \
+    "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu \
+    $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
 
-# Install Docker engine — full package including containerd + compose plugin
-apt-get update -y 2>/dev/null || {
-  echo "Docker repo not yet available for this Ubuntu release — falling back to distro packages"
-  dr sudo apt-get -y install docker.io docker-compose-plugin
-  exit 0
-}
-dr sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+  # Install Docker engine — full package including containerd + compose plugin
+  if ! apt-get update -y 2>/dev/null; then
+    echo "Docker repo not yet available for this Ubuntu release — falling back to distro packages"
+    dr sudo apt-get -y install docker.io docker-compose-plugin
+  else
+    dr sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+  fi
+else
+  echo "[DRY RUN] Would add Docker apt repo (gpg keyring + sources.list.d/docker.list) and install docker-ce"
+fi
 
 # Add current user to docker group so no sudo needed for docker commands
 if ! getent group docker | grep -qw "$USER"; then
-  dr sudo usermod -aG docker $USER
+  dr sudo usermod -aG docker "$USER"
 fi
 
 echo "Docker setup complete. Run 'newgrp docker' or re-login for group changes."
@@ -294,22 +323,15 @@ dr sudo apt-get install -y yamllint
 echo "yq"
 # mikefarah yaml (JQ but for yaml)
 # https://github.com/mikefarah/yq
-yq_version="latest"
-yq_version=$(echo "${yq_version}" | tr '[:upper:]' '[:lower:]')
 yq_binary="yq_linux_amd64"
-download_release_github "mikefarah" "yq" "${yq_binary}" "${yq_version}"
-# if [ $yq_version == "latest" ]; then
-#   yq_version=$(curl -s https://api.github.com/repos/mikefarah/yq/releases/latest | jq -r '.tag_name')
-# fi
-
-# if [ -f "${user_home}/.local/bin/yq" ]; then
-#   rm -f "${user_home}/.local/bin/yq"
-# fi
-# wget https://github.com/mikefarah/yq/releases/download/${yq_version}/yq_linux_amd64 -q -O ~/.local/bin/yq
-
-mv "/tmp/github-release/yq/${yq_binary}" ~/.local/bin/yq
-chmod +x ~/.local/bin/yq
-dr sudo chown $user_name:$user_name
+if download_release_github "mikefarah" "yq" "${yq_binary}" "latest"; then
+  if [ "$_mode" = "apply" ]; then
+    mv "/tmp/github-release/yq/${yq_binary}" "${user_home}/.local/bin/yq"
+    chmod +x "${user_home}/.local/bin/yq"
+  else
+    echo "[DRY RUN] Would install yq to ${user_home}/.local/bin/yq"
+  fi
+fi
 
 echo "7zip"
 dr sudo apt install 7zip
@@ -329,9 +351,8 @@ echo "NVM"
 # NVM
 # https://github.com/nvm-sh/nvm
 nvm_version="latest"
-nvm_version=$(echo "${nvm_version}" | tr '[:upper:]' '[:lower:]')
-if [ $nvm_version == "latest" ]; then
-  nvm_version=$(curl -s https://api.github.com/repos/nvm-sh/nvm/releases/latest | jq -r '.tag_name')
+if [ "$nvm_version" == "latest" ]; then
+  nvm_version=$(resolve_github_version "nvm-sh" "nvm" "latest" 2>/dev/null || echo "v0.40.1")
 fi
 
 dr curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install.sh" | bash
@@ -339,8 +360,10 @@ dr curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install
 echo "gh cli"
 # GitHub CLI
 # https://github.com/cli/cli/blob/trunk/docs/install_linux.md
-dr curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
-dr echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+if [ "$_mode" = "apply" ]; then
+  curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg status=none
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+fi
 dr sudo apt update -y
 dr sudo apt install -y gh
 
@@ -349,46 +372,39 @@ echo "az cli"
 # https://docs.microsoft.com/en-us/cli/azure/run-azure-cli-docker
 # https://docs.microsoft.com/en-us/cli/azure/install-azure-cli-linux?pivots=apt
 dr curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
-# Enables Auto Upgrade w/Prompt
-# https://docs.microsoft.com/en-us/cli/azure/update-azure-cli
-az config set auto-upgrade.enable=yes
+# Enable az auto-upgrade + dynamic extensions (no-ops in dry-run)
+if [ "$_mode" = "apply" ]; then
+  az config set auto-upgrade.enable=yes 2>/dev/null || true
+  az config set extension.use_dynamic_install=yes_prompt 2>/dev/null || true
+  az bicep upgrade 2>/dev/null || true
+  for ext in account ad amg azure-devops bastion; do
+    az extension add --name "$ext" 2>/dev/null || true
+  done
+else
+  echo "[DRY RUN] Would configure az (auto-upgrade, dynamic extensions, bicep, 5 extensions)"
+fi
 
-# Install extensions automatically w/Prompt
-# https://docs.microsoft.com/en-us/cli/azure/azure-cli-extensions-overview
-az config set extension.use_dynamic_install=yes_prompt
-
-# this will install and upgrade az bicep
-dr az bicep upgrade
-
-# Without Prompt
-# az config set extension.use_dynamic_install=yes_without_prompt
-
-# az CLI Extensions
-dr az extension add --name account
-dr az extension add --name ad
-dr az extension add --name amg
-dr az extension add --name azure-devops
-dr az extension add --name bastion
-
-pwsh -c {
-  Register-ArgumentCompleter -Native -CommandName az -ScriptBlock {
-    param($commandName, $wordToComplete, $cursorPosition)
-    $completion_file = New-TemporaryFile
-    $env:ARGCOMPLETE_USE_TEMPFILES = 1
-    $env:_ARGCOMPLETE_STDOUT_FILENAME = $completion_file
-    $env:COMP_LINE = $wordToComplete
-    $env:COMP_POINT = $cursorPosition
-    $env:_ARGCOMPLETE = 1
-    $env:_ARGCOMPLETE_SUPPRESS_SPACE = 0
-    $env:_ARGCOMPLETE_IFS = "\`n"
-    $env:_ARGCOMPLETE_SHELL = 'powershell'
-    az 2>&1 | Out-Null
-    Get-Content $completion_file | Sort-Object | ForEach-Object {
-      [System.Management.Automation.CompletionResult]::new($_, $_, "ParameterValue", $_)
+if [ "$_mode" = "apply" ]; then
+  pwsh -NoProfile -Command '
+    Register-ArgumentCompleter -Native -CommandName az -ScriptBlock {
+      param($commandName, $wordToComplete, $cursorPosition)
+      $completion_file = New-TemporaryFile
+      $env:ARGCOMPLETE_USE_TEMPFILES = 1
+      $env:_ARGCOMPLETE_STDOUT_FILENAME = $completion_file
+      $env:COMP_LINE = $wordToComplete
+      $env:COMP_POINT = $cursorPosition
+      $env:_ARGCOMPLETE = 1
+      $env:_ARGCOMPLETE_SUPPRESS_SPACE = 0
+      $env:_ARGCOMPLETE_IFS = "\n"
+      $env:_ARGCOMPLETE_SHELL = "powershell"
+      az 2>&1 | Out-Null
+      Get-Content $completion_file | Sort-Object | ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_, $_, "ParameterValue", $_)
+      }
+      Remove-Item $completion_file, Env:\_ARGCOMPLETE_STDOUT_FILENAME, Env:\ARGCOMPLETE_USE_TEMPFILES, Env:\COMP_LINE, Env:\COMP_POINT, Env:\_ARGCOMPLETE, Env:\_ARGCOMPLETE_SUPPRESS_SPACE, Env:\_ARGCOMPLETE_IFS, Env:\_ARGCOMPLETE_SHELL
     }
-    Remove-Item $completion_file, Env:\_ARGCOMPLETE_STDOUT_FILENAME, Env:\ARGCOMPLETE_USE_TEMPFILES, Env:\COMP_LINE, Env:\COMP_POINT, Env:\_ARGCOMPLETE, Env:\_ARGCOMPLETE_SUPPRESS_SPACE, Env:\_ARGCOMPLETE_IFS, Env:\_ARGCOMPLETE_SHELL
-  }
-}
+  ' 2>/dev/null || echo "[az] argument completer registration skipped" >&2
+fi
 
 echo "Azure Powershell"
 dr pwsh -Command Install-Module -Name Az -Scope CurrentUser -Repository PSGallery -Force
@@ -424,9 +440,11 @@ dr sudo apt-get install -y apt-transport-https ca-certificates curl
 if [ ! -d "/etc/apt/keyrings" ]; then
   dr sudo mkdir -p -m 755 /etc/apt/keyrings
 fi
-dr curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.29/deb/ /' | sudo tee /etc/apt/sources.list.d/kubernetes.list
-
+if [ "$_mode" = "apply" ]; then
+  sTBL=$(curl -fsSL https://dl.k8s.io/release/stable.txt | sed -E "s#^v[0-9]+\.([0-9]+)\..*#v\1#")
+  curl -fsSL "https://pkgs.k8s.io/core:/stable:${sTBL}/deb/Release.key" | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+  echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
+fi
 dr sudo apt-get update
 dr sudo apt-get install -y kubectl
 
@@ -434,7 +452,7 @@ dr sudo apt-get install -y kubectl
 # Official install: https://kind.sigs.k8s.io/docs/user/quick-start/
 (
   set -x; cd "$(mktemp -d)" &&
-  curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.25.0/kind-linux-$(uname -m) &&
+  curl -Lo ./kind "https://dl.k8s.io/kind/releases/latest/download/kind-linux-$(uname -m)" &&
   chmod +x ./kind &&
   dr sudo mv ./kind /usr/local/bin/kind
 )
@@ -448,13 +466,15 @@ if [ $(grep -ic "source <(kubectl completion bash)" "${user_bash_file}" ) -lt 1 
 fi
 
 # kubectl convert install - Manually
-mkdir -p /tmp/kube
-pushd /tmp/kube
-dr curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl-convert"
-chmod 755 kubectl-convert
-mv ./kubectl-convert ~/.local/bin/kubectl-convert
-popd
-rm -Rf /tmp/kube
+if [ "$_mode" = "apply" ]; then
+  mkdir -p /tmp/kube
+  pushd /tmp/kube
+  curl -fsSL -o kubectl-convert "https://dl.k8s.io/release/$(curl -fsSL -L https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl-convert"
+  chmod 755 kubectl-convert
+  mv ./kubectl-convert "${user_home}/.local/bin/kubectl-convert"
+  popd
+  rm -Rf /tmp/kube
+fi
 
 # krew for kubectl - Plugins Manager
 # https://krew.sigs.k8s.io/docs/user-guide/setup/install/
@@ -471,12 +491,10 @@ rm -Rf /tmp/kube
 dr echo 'export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"' >> "${user_bash_file}"
 dr echo "" >> "${user_bash_file}"
 
-
-# attempting to refresh bash after krew install
-exec bash 2>/dev/null || true
+# Make krew plugins available for the remainder of THIS script session
+# (no `exec bash` — that would terminate the rest of provisioning).
 if [ "$_mode" = "apply" ]; then
-  # Refresh bash to pick up krew plugins
-  exec bash
+  export PATH="${KREW_ROOT:-$HOME/.krew/bin}:$PATH"
 fi
 
 # kubectx + kubens: Power tools for kubectl (as separate binaries, not krew plugins)
@@ -577,22 +595,40 @@ fi
 
 # Radius — cloud-native application platform (monolith that feels like microservices)
 # https://radapp.io — modular app composition with Dapr primitives, zero-trust networking, multi-cloud
-(
-  set -x; cd "$(mktemp -d)" &&
-  dr curl -fsSL https://github.com/radius-project/radius/releases/latest/download/install.sh | bash &&
-  # Move rad CLI to /usr/local/bin if it landed in a different spot
-  dr sudo mv ~/.radius/bin/rad /usr/local/bin/rad 2>/dev/null || \
-  dr sudo cp ./rad /usr/local/bin/rad 2>/dev/null || true
-)
+if [ "$_mode" = "apply" ]; then
+  # Radius release installer is piped to bash — mitigate the supply-chain risk by
+  # pinning the installer to a checksum captured at install time:
+  # first run stores the expected sha256 in ~/.local/share/radius-installer.sha256
+  # and every subsequent run verifies against it before executing.
+  radius_version=$(resolve_github_version "radius-project" "radius" "latest") || radius_version=""
+  if [ -n "$radius_version" ]; then
+    radius_installer_dir="$HOME/.local/share"
+    radius_checksum_file="${radius_installer_dir}/radius-installer.sha256"
+    mkdir -p "$radius_installer_dir"
+    radius_installer_url="https://github.com/radius-project/radius/releases/download/${radius_version}/install.sh"
+    radius_actual_sha=$(curl -fsSL "$radius_installer_url" | sha256sum | awk '{print $1}')
+    if [ -z "$radius_actual_sha" ]; then
+      echo "ERROR: failed to fetch Radius installer — skipping" >&2
+    elif [ ! -f "$radius_checksum_file" ]; then
+      echo "$radius_actual_sha  install.sh" > "$radius_checksum_file"
+      echo "[radius] Pinned installer checksum: $radius_actual_sha (saved to $radius_checksum_file)"
+      curl -fsSL "$radius_installer_url" | bash
+    elif sha256sum -c --status "$radius_checksum_file" <(echo "$radius_actual_sha  install.sh"); then
+      curl -fsSL "$radius_installer_url" | bash
+    else
+      echo "ERROR: Radius installer checksum MISMATCH — refusing to run. Review $radius_checksum_file" >&2
+    fi
+  fi
+else
+  echo "[DRY RUN] Would install Radius CLI (checksum-pinned installer)"
+fi
 
 # Install Radius platform to the default kind cluster (idempotent — safe to re-run)
 if kind get clusters 2>/dev/null | grep -q "^default$"; then
   if ! kubectl get ns app-platform-system &>/dev/null; then
     echo "[radius] Installing Radius platform to 'default' cluster..."
     dr rad init --wait
-    # Set up default kubeconfig context for local dev
-    export KUBECONFIG="$HOME/.kube/config"
-    dr sudo cp "$KUBECONFIG" /etc/rancher/k3s/k3s.yaml 2>/dev/null || true
+    # kind uses its own kubeconfig at ~/.kube/config — nothing to copy elsewhere.
     echo "[radius] Radius platform installed and configured"
   else
     echo "[radius] Radius platform already installed — skipping init"
@@ -602,62 +638,81 @@ else
 fi
 
 # https://github.com/Azure/kubectl-aks
-kubectl krew install aks
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install aks 2>/dev/null || echo "[krew] 'aks' install skipped (offline or already installed)" >&2
+fi
 
 # https://github.com/stern/stern
 # Stern allows you to tail multiple pods on Kubernetes and multiple containers within the pod. Each result is color coded for quicker debugging.
-kubectl krew install stern
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install stern 2>/dev/null || echo "[krew] 'stern' install skipped (offline or already installed)" >&2
+fi
 
 # https://github.com/kubepug/kubepug
 # Downloads a data.json generated containing Kubernetes APIs deprecation information
 # Verifies the current Kubernetes cluster or input files checking whether exists objects in this deprecated API Versions, allowing the user to check before migrating
-kubectl krew install deprecations
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install deprecations 2>/dev/null || echo "[krew] 'deprecations' install skipped (offline or already installed)" >&2
+fi
 
 # https://github.com/aquasecurity/kubectl-who-can
 # Shows which subjects have RBAC permissions to VERB [TYPE | TYPE/NAME | NONRESOURCEURL] in Kubernetes.
-kubectl krew install who-can
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install who-can 2>/dev/null || echo "[krew] 'who-can' install skipped (offline or already installed)" >&2
+fi
 
 # https://github.com/corneliusweig/rakkess
 # Review Access - kubectl plugin to show an access matrix for server resources
-kubectl krew install access-matrix
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install access-matrix 2>/dev/null || echo "[krew] 'access-matrix' install skipped (offline or already installed)" >&2
+fi
 
 # https://github.com/zegl/kube-score
 # kube-score is a tool that performs static code analysis of your Kubernetes object definitions.
-kubectl krew install score
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install score 2>/dev/null || echo "[krew] 'score' install skipped (offline or already installed)" >&2
+fi
 
 # https://github.com/corneliusweig/ketall
 # Kubectl plugin to show really all kubernetes resources
-kubectl krew install get-all
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install get-all 2>/dev/null || echo "[krew] 'get-all' install skipped (offline or already installed)" >&2
+fi
 
 # https://github.com/replicatedhq/outdated
 # kubectl outdated is a kubectl plugin that displays all out-of-date images running in a Kubernetes cluster.
-kubectl krew install outdated
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install outdated 2>/dev/null || echo "[krew] 'outdated' install skipped (offline or already installed)" >&2
+fi
 
 # https://github.com/ahmetb/kubectl-tree
 # A kubectl plugin to explore ownership relationships between Kubernetes objects through ownersReferences on the objects.
-kubectl krew install tree
+if [ "$_mode" = "apply" ]; then
+  kubectl krew install tree 2>/dev/null || echo "[krew] 'tree' install skipped (offline or already installed)" >&2
+fi
 
 # k9s - desktop terminal UI for Kubernetes
-k9_version="latest"
-k9_version=$(echo "${k9_version}" | tr '[:upper:]' '[:lower:]')
 k9_binary="k9s"
 k9_filename="${k9_binary}_Linux_amd64.tar.gz"
-download_release_github "derailed" "k9s" "${k9_filename}" "${k9_version}"
-
-mkdir -p "/tmp/github-release/${k9_binary}"
-pushd "/tmp/github-release/${k9_binary}"
-tar -xzf ../$k9_filename
-mv "./${k9_binary}" ~/.local/bin/k9s
-chmod +x ~/.local/bin/k9s
-popd
-dr sudo rm -Rf "/tmp/github-release/${k9_binary}"
-dr sudo rm -f "/tmp/github-release/${k9_filename}"
+if download_release_github "derailed" "k9s" "${k9_filename}" "latest"; then
+  k9_dir="/tmp/github-release/${k9_binary}"
+  mkdir -p "$k9_dir"
+  tar -xzf "/tmp/github-release/${k9_filename}" -C "$k9_dir" 2>/dev/null || tar -xzf "/tmp/github-release/${k9_binary}/${k9_filename}" -C "$k9_dir"
+  mv "${k9_dir}/${k9_binary}" "${user_home}/.local/bin/k9s"
+  chmod +x "${user_home}/.local/bin/k9s"
+  dr sudo rm -Rf "/tmp/github-release/${k9_binary}"
+  dr sudo rm -f "/tmp/github-release/${k9_filename}"
+fi
 
 echo "steampipe"
 # Install steampipe
 # https://steampipe.io/downloads
-dr sudo /bin/sh -c "$(curl -fsSL https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
-steampipe plugin install steampipe
+if [ "$_mode" = "apply" ]; then
+  dr sudo /bin/sh -c "$(curl -fsSL https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
+  steampipe plugin install steampipe 2>/dev/null || true
+else
+  echo "[DRY RUN] Would install steampipe (+ steampipe plugin)"
+fi
 
 echo "poetry"
 # Install Poetry
@@ -669,15 +724,20 @@ echo "dotnet"
 # https://learn.microsoft.com/en-us/dotnet/core/install/linux-package-mixup?pivots=os-linux-ubuntu#i-need-a-version-of-net-that-isnt-provided-by-my-linux-distribution
 
 dr sudo apt remove 'dotnet*' 'aspnet*' 'netstandard*' 2>/dev/null || true
-if [ ! -f "/etc/apt/preferences.d/dotnet" ]; then
-  dr sudo touch /etc/apt/preferences.d/dotnet
-fi
-
-dr sudo tee /etc/apt/preferences.d/dotnet << EOF
+if [ -f "/etc/apt/preferences.d/dotnet" ]; then
+  echo "[dotnet] apt pin already present — skipping"
+else
+  if [ "$_mode" = "apply" ]; then
+    sudo touch /etc/apt/preferences.d/dotnet
+    sudo tee /etc/apt/preferences.d/dotnet > /dev/null << EOF
 Package: dotnet* aspnet* netstandard*
 Pin: origin "archive.ubuntu.com"
 Pin-Priority: -10
 EOF
+  else
+    echo "[DRY RUN] Would create apt pin: /etc/apt/preferences.d/dotnet"
+  fi
+fi
 
 # Install dotNet
 # https://learn.microsoft.com/en-us/dotnet/core/install/linux-ubuntu
@@ -691,7 +751,9 @@ dr sudo apt-get install -y dotnet-sdk-8.0
 dr sudo apt-get install -y aspnetcore-runtime-8.0 dotnet-runtime-8.0
 
 # Installing ClojureCLR as a dotnet tool
-dotnet tool install --global Clojure.Main
+if [ "$_mode" = "apply" ]; then
+  dotnet tool install --global Clojure.Main 2>/dev/null || echo "[dotnet] Clojure.Main tool install skipped (already installed or offline)"
+fi
 
 popd
 

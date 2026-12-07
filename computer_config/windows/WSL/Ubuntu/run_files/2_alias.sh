@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 
 # ============================================================
 # Dry-run support: default is safe (no changes)
@@ -21,7 +21,19 @@ if [ $# -lt 1 ]; then
     exit 1
 fi
 
-general_tmp_dir="$1"
+# Accept the tmp directory whether it is "$1" (script invoked as: script <tmpdir>)
+# or "$2" (caller prepends a mode flag as a positional, e.g. main_init.ps1 base_init flow).
+general_tmp_dir=""
+for _a in "$@"; do
+  case "$_a" in
+    --dry-run|--apply) ;;
+    *) general_tmp_dir="$_a"; break ;;
+  esac
+done
+if [ -z "$general_tmp_dir" ]; then
+  echo "ERROR: no <tmp_directory> argument given" >&2
+  exit 1
+fi
 
 # Helper: print what would happen in dry-run, or execute the command
 dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
@@ -54,7 +66,10 @@ user_home="/home/${user_name}"
 user_aliases="${user_home}/.bashrc_alias"
 
 mkdir -p "${user_home}/.local/bin"
-source "${HOME}/.local/python/bin/activate" 
+# shellcheck disable=SC1091
+if [ -f "${HOME}/.local/python/bin/activate" ]; then
+    source "${HOME}/.local/python/bin/activate"
+fi
 
 tmp_directory=$general_tmp_dir
 
@@ -67,6 +82,8 @@ pushd $tmp_directory
 if [ ! -f "${user_aliases}" ]; then
   dr touch "${user_aliases}"
 fi
+# In apply mode the file now exists; in dry-run it may not — guard reads below.
+touch "${user_aliases}" 2>/dev/null || true
 
 if [ $(grep -ic "bashrc_extra_FILES=" "${user_home}/.bashrc" ) -lt 1  ]; then
   dr echo "" >> "${user_home}/.bashrc"

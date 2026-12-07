@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 
 # ============================================================
 # Dry-run support: default is safe (no changes)
@@ -30,14 +30,21 @@ if [ "$_mode" = "dry-run" ]; then
     echo "[DRY RUN] 2_wslg.sh: no changes will be written."
 fi
 
-source "${HOME}/.local/python/bin/activate"
+# shellcheck disable=SC1091
+if [ -f "${HOME}/.local/python/bin/activate" ]; then
+  source "${HOME}/.local/python/bin/activate"
+fi
 
 user_name=$(whoami)
 user_home="/home/${user_name}"
 
-cat >> "${user_home}/.bashrc_wslg" << 'EOF'
+# Idempotent: only append LC_ALL once (this file is sourced by .bashrc via the
+# .bashrc_* glob, so unguarded appends would grow it on every run).
+if ! grep -qx 'export LC_ALL=C' "${user_home}/.bashrc_wslg" 2>/dev/null; then
+  dr bash -c "cat >> '${user_home}/.bashrc_wslg' << 'EOF'
 export LC_ALL=C
-EOF
+EOF"
+fi
 
 dr sudo chown "${user_name}:${user_name}" "${user_home}/.bashrc_wslg"
 dr sudo chmod 644 "${user_home}/.bashrc_wslg"

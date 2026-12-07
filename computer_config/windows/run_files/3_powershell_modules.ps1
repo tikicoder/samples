@@ -1,4 +1,4 @@
-param([switch]$Apply)
+﻿param([switch]$Apply)
 
 # Defaults to dry-run (no changes). Pass -Apply to execute.
 
@@ -29,11 +29,11 @@ if (-not $is_admin_context) {
 }
 
 # NuGet prerequisite
-`$nugetCheck = Get-PackageProvider -Name NuGet -ErrorAction SilentlyContinue
-if (`$nugetCheck) {
+$nugetCheck = Get-PackageProvider -ListAvailable NuGet -ErrorAction SilentlyContinue
+if ($nugetCheck) {
     Write-Host "[SKIP] NuGet already available" -ForegroundColor DarkGray
 } else {
-powershell -Command "Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force"
+Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser
 }
 
 
@@ -41,7 +41,8 @@ powershell -Command "Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.2
 if (Get-Module -ListAvailable -Name Az) {
     Write-Host "[SKIP] Az already installed" -ForegroundColor DarkGray
 } else {
-Write-Host "Installing Az module for PS Core..."
+    Write-Host "  [INSTALLING] Az..." -ForegroundColor Green
+    pwsh -NoProfile -Command "Install-Module -Name Az -Scope CurrentUser -Repository PSGallery -Force"
 }
 
 
@@ -72,11 +73,8 @@ foreach ($mod in $psrule_modules) {
         Write-Host "  [SKIP] $mod already installed" -ForegroundColor DarkGray
     } else {
         Write-Host "  [INSTALLING] $mod..." -ForegroundColor Green
-        pwsh -Command Install-Module -Name $mod -Scope CurrentUser -Repository PSGallery -Force
+        pwsh -NoProfile -Command "Install-Module -Name '$mod' -Scope CurrentUser -Repository PSGallery -Force"
     }
-}
-Find-Module -Repository PSGallery -Name 'PSRule.Rules.*' | ForEach-Object {
-    pwsh -Command Install-Module -Name $_.Name -Scope CurrentUser -Repository PSGallery -Force
 }
 
 # --- Final Summary ---

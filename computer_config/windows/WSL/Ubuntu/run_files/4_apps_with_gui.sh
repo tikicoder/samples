@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 
 # ============================================================
 # Dry-run support: default is safe (no changes)
@@ -37,7 +37,10 @@ parent_path=$(realpath "${dir_path}/../")
 user_name=$(whoami)
 user_home="/home/${user_name}"
 user_aliases="${user_home}/.bashrc_alias"
-source "${HOME}/.local/python/bin/activate" 
+# shellcheck disable=SC1091
+if [ -f "${HOME}/.local/python/bin/activate" ]; then
+    source "${HOME}/.local/python/bin/activate"
+fi
 
 tmp_directory=$1
 
@@ -52,8 +55,9 @@ pushd chrome
 
 # https://github.com/microsoft/wslg#install-and-run-gui-apps
 dr sudo wget -O browser.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-dr sudo apt install -f -y ./browser.deb
-
+if [ "$_mode" = "apply" ]; then
+  dr sudo apt install -f -y ./browser.deb
+fi
 
 popd
 rm -Rf chrome
@@ -66,9 +70,10 @@ pushd edge
 # dr sudo apt install /tmp/edge.deb -y
 
 ## Microsoft Edge Stable Browser
-dr sudo wget -O browser.deb https://packages.microsoft.com/repos/edge/pool/main/m/microsoft-edge-stable/microsoft-edge-stable_141.0.3537.57-1_amd64.deb?brand=M102
-dr sudo apt install -f -y ./browser.deb
-
+dr sudo wget -O browser.deb 'https://packages.microsoft.com/repos/edge/pool/main/m/microsoft-edge-stable/microsoft-edge-stable_141.0.3537.57-1_amd64.deb?brand=M102'
+if [ "$_mode" = "apply" ]; then
+  dr sudo apt install -f -y ./browser.deb
+fi
 
 popd
 rm -Rf edge
@@ -85,16 +90,23 @@ echo "k8s lens"
 # dr sudo apt install -y ./k8s.lens.amd64.deb
 # popd
 # rm -Rf /tmp/k8s_lens
-dr curl -fsSL https://downloads.k8slens.dev/keys/gpg | gpg --dearmor | sudo tee /usr/share/keyrings/lens-archive-keyring.gpg > /dev/null
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/lens-archive-keyring.gpg] https://downloads.k8slens.dev/apt/debian stable main" | sudo tee /etc/apt/sources.list.d/lens.list > /dev/null
+if [ "$_mode" = "apply" ]; then
+  curl -fsSL https://downloads.k8slens.dev/keys/gpg | gpg --dearmor | sudo tee /usr/share/keyrings/lens-archive-keyring.gpg > /dev/null
+  echo "deb [arch=amd64 signed-by=/usr/share/keyrings/lens-archive-keyring.gpg] https://downloads.k8slens.dev/apt/debian stable main" | sudo tee /etc/apt/sources.list.d/lens.list > /dev/null
+fi
 dr sudo apt update
 dr sudo apt install lens
 
 echo "freelens"
 # Freelens is a free and open-source user interface designed for managing Kubernetes clusters
 # https://github.com/freelensapp/freelens
-freelens_version="latest"
-freelens_version=$(echo "${freelens_version}" | tr '[:upper:]' '[:lower:]')
-freelens_binary="Freelens-1.6.1-linux-amd64.deb"
-download_release_github "freelensapp" "freelens" "${freelens_binary}" "${freelens_version}"
-dr sudo apt install -f /tmp/github-release/freelens/Freelens-1.6.1-linux-amd64.deb
+# Resolve the latest release asset name at install time (nothing pinned).
+if [ "$_mode" = "apply" ]; then
+  freelens_tag=$(resolve_github_version "freelensapp" "freelens" "latest") || freelens_tag=""
+  if [ -n "$freelens_tag" ]; then
+    freelens_binary="Freelens-${freelens_tag#v}-linux-amd64.deb"
+    if download_release_github "freelensapp" "freelens" "${freelens_binary}" "${freelens_tag}"; then
+      sudo apt install -f -y "/tmp/github-release/freelens/${freelens_binary}"
+    fi
+  fi
+fi

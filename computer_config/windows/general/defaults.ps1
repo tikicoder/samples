@@ -24,7 +24,15 @@ function Ensure-Admin {
     Write-Host "Elevating to Administrator..." -ForegroundColor Yellow
   }
 
-  start-process -verb runas -ArgumentList "-Command $($ScriptPath)" pwsh | Out-Null
+  # Quote the script path (spaces break unquoted args) and use -File so the
+  # child actually executes it as a script. -Wait keeps the parent alive so
+  # interactive children can prompt before the parent exits.
+  $childArgs = @(
+    '-NoProfile',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', "`"$ScriptPath`""
+  )
+  Start-Process pwsh -Verb RunAs -ArgumentList $childArgs -Wait
   exit
 }
 
@@ -116,14 +124,31 @@ function Ensure-TempDirectory-Populated()
     Write-Host "  Copied: $($f.Name)"
   }
 
-  $winBaseInit = Join-Path -Path $scriptPathInitMainset -ChildPath "base_init.sh"
+  # Normalize $scriptPathInitMainset the same way we normalize $rootPath above.
+  # Guard against empty input: run_files scripts that dot-source this shared
+  # defaults file (e.g. 0_ssls.ps1) never define $scriptPathInitMainset, and a
+  # bare Join-Path on an empty path throws a binding error that spams the log.
+  $baseInitSkipped = $false
+  if ([string]::IsNullOrWhiteSpace($scriptPathInitMainset)) {
+    Write-Warning "Skipping base_init.sh copy: caller did not define `$scriptPathInitMainset. main_init.ps1 already copies it in the typical flow, so this is harmless."
+    $baseInitSkipped = $true
+  } else {
+    $normalizedScriptPath = try { (Get-Item $scriptPathInitMainset).FullName } catch { $null }
+    if ($normalizedScriptPath) { $scriptPathInitMainset = $normalizedScriptPath }
+  }
+
+  $winBaseInit = if ($baseInitSkipped) { $null } else { Join-Path -Path $scriptPathInitMainset -ChildPath "base_init.sh" }
   # Fix CRLF on base_init.sh before copying (same reason)
-  $content = [System.IO.File]::ReadAllText($winBaseInit).Replace("`r", "")
-  [System.IO.File]::WriteAllText($winBaseInit, $content, [System.Text.UTF8Encoding]::new($false))
-  
-  $outBaseInit = "//wsl.localhost/$($Distro)$($tmpDirectoryPath)/base_init.sh"
-  Write-Host "Copying base_init.sh from: $winBaseInit -> $outBaseInit"
-  Copy-Item -Path $winBaseInit -Destination $outBaseInit -Force
+  if (-not $winBaseInit) {
+    # Already warned above (or caller passed an empty path).
+  } else {
+    $content = [System.IO.File]::ReadAllText($winBaseInit).Replace("`r", "")
+    [System.IO.File]::WriteAllText($winBaseInit, $content, [System.Text.UTF8Encoding]::new($false))
+
+    $outBaseInit = "//wsl.localhost/$($Distro)$($tmpDirectoryPath)/base_init.sh"
+    Write-Host "Copying base_init.sh from: $winBaseInit -> $outBaseInit"
+    Copy-Item -Path $winBaseInit -Destination $outBaseInit -Force
+  }
 }
 
 function Wait-Distro-Start()
@@ -148,15 +173,23 @@ function Copy-Missing-Certs(){
   )
   
   $missing_root_certs_path = $(Join-Path -Path $general_defaults.root_path -ChildPath 'general\missing_root_certs' )
-  $missing_root_certs = $(Get-Childitem -Path $missing_root_certs_path -File | Where-Object {$_.Name.ToLower().EndsWith(".crt")})
-
-  foreach ( $file in $missing_root_certs){
-    Copy-item -Path $file.FullName -Destination $(Join-Path -Path "\\wsl$\$($Distro)$($DestinationTempFolderInDistro)" -ChildPath $file.Name)
-    wsl -d $Distro openssl x509 -in "$($DestinationTempFolderInDistro)/$($file.Name)" -out "$($DestinationTempFolderInDistro)/$($file.Name).pem" -outform PEM
-    Remove-Item -Force -Path $(Join-Path -Path "\\wsl$\$($Distro)$($DestinationTempFolderInDistro)" -ChildPath $file.Name)
+  if (-not (Test-Path $missing_root_certs_path)) {
+    Write-Host "No missing_root_certs directory at $missing_root_certs_path — nothing to copy." -ForegroundColor DarkGray
+    return
+  }
+  $missing_root_certs = @(Get-Childitem -Path $missing_root_certs_path -File -ErrorAction SilentlyContinue | Where-Object {$_.Name.ToLower().EndsWith(".crt")})
+  if ($missing_root_certs.Count -eq 0) {
+    Write-Host "No .crt files found in $missing_root_certs_path — nothing to copy." -ForegroundColor DarkGray
+    return
   }
 
-  if ( $missing_root_certs.Length -gt 0 ){
+  foreach ( $file in $missing_root_certs){
+    Copy-item -Path $file.FullName -Destination $(Join-Path -Path $general_defaults.wsl_share_path -ChildPath "\$($Distro)$($DestinationTempFolderInDistro)" -AdditionalChildPath $file.Name)
+    wsl -d $Distro openssl x509 -in "$($DestinationTempFolderInDistro)/$($file.Name)" -out "$($DestinationTempFolderInDistro)/$($file.Name).pem" -outform PEM
+    Remove-Item -Force -Path $(Join-Path -Path $general_defaults.wsl_share_path -ChildPath "\$($Distro)$($DestinationTempFolderInDistro)" -AdditionalChildPath $file.Name)
+  }
+
+  if ( $missing_root_certs.Count -gt 0 ){
     wsl -d $Distro sudo cp "$($DestinationTempFolderInDistro)/*.pem" $DestinationSSLFolderInDistro
   }
 }

@@ -2,14 +2,15 @@
 
 # Defaults to dry-run (no changes). Pass -Apply to execute.
 
-param([switch]$Apply)
-
-# Defaults to dry-run (no changes). Pass -Apply to execute.
-
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
 # Source shared INI parser helper (DRY — replaces duplicate inline parsers)
 . "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\wsl\helpers\ini-parser.ps1")"
+
+# Resolve template/current .wslconfig paths locally so this script also works
+# when run standalone (previously these leaked in from main_init.ps1 scope).
+$templatePath = Join-Path (Join-Path $scriptPath_init "..\general\wsl\config") ".wslconfig"
+$wslconfigPath = Join-Path $env:USERPROFILE ".wslconfig"
 
 # --- Live WSL status detection (no admin required) ---
 function Test-WslInstalled {
@@ -56,9 +57,11 @@ if ($wsl_installed) {
         Write-Host "        [WSL installed and registered]" -ForegroundColor DarkGray
     } else {
         Write-Host "        [NOT installed or no distros registered — needs install]" -ForegroundColor Yellow
+        $pending++
     }
 } else {
     Write-Host "        [NOT installed]" -ForegroundColor Red
+    $pending++
 }
 
 Write-Host "`n    Actions:" -ForegroundColor Cyan
@@ -72,11 +75,9 @@ $pending++
 if ($wsl_installed) {
     if ($wsl_version_unknown) {
         Write-Host "        [version unknown — will check]" -ForegroundColor Yellow
-        $done++
     } elseif ($wsl_default_v2) {
-        Write-Host "        [WSL v2 is already the default version]" -ForegroundColor DarkGray
-        Write-Host "        [already set]" -ForegroundColor DarkGray
-        $done += 2
+        Write-Host "        [WSL v2 is already the default version — nothing to do]" -ForegroundColor DarkGray
+        $done++
     } else {
         Write-Host "      - Set WSL v2 as default version" -ForegroundColor White
         $pending++
@@ -120,20 +121,10 @@ if (-not $is_admin_context) {
 
 # --- WSL feature detection and install (idempotent) ---
 
-# --- WSL feature detection and install (idempotent) ---
-function Test-WslInstalled {
-    try {
-        $status = wsl --status 2>&1
-        return ($LASTEXITCODE -eq 0)
-    } catch {
-        return $false
-    }
-}
-
 if (-not (Test-WslInstalled)) {
     Write-Host "WSL is not installed. Install it via the Microsoft Store or run: wsl --install"
     Write-Host "https://aka.ms/wslstorepage"
-    pause
+    if ([Environment]::UserInteractive) { pause }
 } else {
     Write-Host "WSL is already installed."
 
@@ -141,7 +132,7 @@ if (-not (Test-WslInstalled)) {
     $distros = (wsl -l --quiet 2>$null)
     if (-not $distros) {
         Write-Host "No WSL distributions found. Run: wsl --install"
-        pause
+        if ([Environment]::UserInteractive) { pause }
     } else {
         Write-Host ("Found WSL distros: {0}" -f ($distros -join ", "))
         Write-Host "WSL is ready to use."
@@ -149,11 +140,11 @@ if (-not (Test-WslInstalled)) {
 }
 
 Write-Host "Ensuring latest WSL version..."
+$wslUpdateError = $false
 if (-not $Apply.IsPresent) {
     Write-Host "  [DRY RUN] Would run: wsl --update" -ForegroundColor Magenta
 } else {
     wsl --update
-    $wslUpdateError = $false
     if (-not $?) {
         Write-Warning "Failed to update WSL — this may be normal on fresh installs."
         $wslUpdateError = $true
@@ -231,15 +222,15 @@ if (-not $Apply.IsPresent) {
 # --- Check for user override config ---
 $userOverridePath = Join-Path $env:USERPROFILE '.config\wsl\wsl.config.user.json'
 if (Test-Path $userOverridePath) {
-    Write-Host "`n[OVERRIDE] Found user override at \$userOverridePath" -ForegroundColor Cyan
+    Write-Host "`n[OVERRIDE] Found user override at $userOverridePath" -ForegroundColor Cyan
     try {
         $override = Get-Content $userOverridePath | ConvertFrom-Json
         if ($override.PSObject.Properties.Name -contains 'wsl2') {
-            Write-Host "  wsl2 section overrides detected — applying to .wslconfig..." -ForegroundColor Cyan
+            Write-Host "  wsl2 overrides found — NOT yet auto-merged (feature not implemented). Please merge into $wslconfigPath manually." -ForegroundColor Yellow
         }
     } catch {
         Write-Warning "Failed to parse user override: $_"
     }
 } else {
-    Write-Host "[OVERRIDE] No user override config found at \$userOverridePath (optional)" -ForegroundColor DarkGray
+    Write-Host "[OVERRIDE] No user override config found at $userOverridePath (optional)" -ForegroundColor DarkGray
 }

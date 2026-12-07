@@ -99,7 +99,7 @@ function Merge-IniFile {
         $trimmed = $line.Trim()
 
         # Check for user opt-out marker
-        if ($trimmed -match '^#.*AUTO_CONFIG\s*=\s*(MANUAL|OFF|DISABLED)\b', 'IgnoreCase') {
+        if ($trimmed -imatch '^#.*AUTO_CONFIG\s*=\s*(MANUAL|OFF|DISABLED)\b') {
             Write-Host "  ⏭ Skipping INI config (user opted out via marker)" -ForegroundColor Yellow
             return $false
         }
@@ -121,7 +121,7 @@ function Merge-IniFile {
         # Check for per-item or per-section skip marker:
         #   # SKIP_SECTION=<section>            → skip entire section
         #   # SKIP_SECTION=<section>.<key>       → skip specific key in section
-        if ($trimmed -match '^#\s*SKIP_SECTION\s*=\s*(\S+)\s*$', 'IgnoreCase') {
+        if ($trimmed -imatch '^#\s*SKIP_SECTION\s*=\s*(\S+)\s*$') {
             $skipTarget = $matches[1].Trim()
             if ($skipTarget -contains '.') {
                 $parts = $skipTarget -split '\.'
@@ -193,9 +193,11 @@ function Merge-IniFile {
     if ($IsWslConf) {
         return $mergedContent  # Return string for WSL distro write
     } else {
-        # Write to .wslconfig file on Windows side
+        # Write to .wslconfig file on Windows side — UTF-8 without BOM
+        # (Out-File -Encoding utf8 emits a BOM on Windows PowerShell 5.1,
+        # which has caused WSL parse complaints historically).
         if (-not $DryRun) {
-            $mergedContent | Out-File -FilePath $OutputPath -Encoding utf8
+            [System.IO.File]::WriteAllText($OutputPath, $mergedContent, [System.Text.UTF8Encoding]::new($false))
         }
         return $true
     }

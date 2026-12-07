@@ -35,22 +35,30 @@ DRY-RUN / APPLY
 # Resolve the script's directory to an absolute path (prevents Split-Path from
 # collapsing '.' to '' when called via relative paths, which breaks walk-up logic).
 $scriptPath_raw = Split-Path -Parent $MyInvocation.MyCommand.Definition
-
-# If Split-Path returned an empty string (happens on WSL UNC paths like \\wsl.localhost\...),
-# or if the path is a bare '.', use the current working directory as the anchor instead.
 if ([string]::IsNullOrWhiteSpace($scriptPath_raw) -or $scriptPath_raw -eq '.') {
     # Get-Item on '.' gives a full FileSystem provider path without UNC prefixes
-    $scriptPath_init_mainset = (Get-Item .).FullName
+    $scriptPath_raw = (Get-Item .).FullName
+}
+
+# If running inside WSL, PowerShell resolves paths to \\wsl.localhost\... 
+# UNC prefixes that can't be executed directly by the engine. Normalize to C:\.
+if ($IsLinux) {
+    $scriptPath_init_mainset = $(wslpath -w "$scriptPath_raw" 2>$null)
 } else {
-    # Try to normalize: if Split-Path produced something that contains '..' or is relative,
-    # convert it via Get-Item; otherwise use as-is.
-    $scriptPath_init_mainset = $scriptPath_raw
-    # Handle relative path expansion for consistency
-    try {
-        $normalized = (Get-Item $scriptPath_init_mainset).FullName
-        if ($normalized) { $scriptPath_init_mainset = $normalized }
-    } catch {
-        # If Get-Item fails (e.g., UNC path not fully resolved), keep original
+    if ([string]::IsNullOrWhiteSpace($scriptPath_raw) -or $scriptPath_raw -eq '.') {
+        # Get-Item on '.' gives a full FileSystem provider path without UNC prefixes
+        $scriptPath_init_mainset = (Get-Item .).FullName
+    } else {
+        # Try to normalize: if Split-Path produced something that contains '..' or is relative,
+        # convert it via Get-Item; otherwise use as-is.
+        $scriptPath_init_mainset = $scriptPath_raw
+        # Handle relative path expansion for consistency
+        try {
+          $normalized = (Get-Item $scriptPath_init_mainset).FullName
+          if ($normalized) { $scriptPath_init_mainset = $normalized }
+        } catch {
+          # If Get-Item fails (e.g., UNC path not fully resolved), keep original
+        }
     }
 }
 
@@ -130,10 +138,13 @@ try {
       -wslSharePath $general_defaults.wsl_share_path `
       -tmpDirectoryPath $general_defaults.tmp_directory `
       -scriptPathInitMainset $scriptPath_init_mainset
+    $TEMP_DIR_WAS_CREATED = $true
 } catch {
     Write-Warning "Failed to populate temp directory: $_"
-    # In dry-run mode, don't exit on error — continue with whatever we have
-    if (-not $Apply.IsPresent) { throw }
+    # Temp population is required for the rest of the pipeline (base_init.sh,
+    # run_files copy from this directory). Fail in both modes — continuing
+    # without it guarantees cascading failures downstream.
+    throw
 }
 
 # Get user info from the main distro
@@ -210,15 +221,42 @@ if ($Apply.IsPresent) {
 }
 
 # Run distro-specific setup scripts in order (each child script receives -Apply when changes are requested)
-$files_copy = $(Get-ChildItem "$($scriptPath_init_mainset)/run_files/*.ps1" -File | Sort-Object -Property Name)
+#
+# Launching a new pwsh with `& '<UNC path>'` fails under WSL because the new process
+# cannot bind `\\wsl.localhost\...` paths via the call operator ("not recognized as a
+# name of a cmdlet..."). Invoke-Expression sidesteps the binding issue and runs the
+# script in-process; we check $LASTEXITCODE and fail the whole run hard on any error
+# so a broken step no longer hides behind the "Base Setup Complete" banner.
+$files_copy = Get-ChildItem "$scriptPath_init_mainset\run_files\*.ps1" -File | Sort-Object -Property Name
+$runFailed = $false
 foreach ($file in $files_copy){
   Write-Host "Running $($file.Name)"
-  Unblock-File $file.FullName 
-  if ($Apply.IsPresent) {
-    & $file.FullName -Apply
-  } else {
-    & $file.FullName
+  # Run in-process so UNC paths stay bound to this session. The old approach
+  # spawned a child pwsh with `& '<UNC path>'` which fails under WSL
+  # ("not recognized as a name of a cmdlet...").
+  # Reset $LASTEXITCODE before each child so a stale code from a previous wsl
+  # call cannot be misattributed to this child.
+  $global:LASTEXITCODE = 0
+  try {
+    if ($Apply.IsPresent) {
+      & $file.FullName -Apply
+    } else {
+      & $file.FullName
+    }
+    $childExit = $LASTEXITCODE
+  } catch {
+    $childExit = 1
+    Write-Error "  ✗ $($file.Name) threw: $_"
   }
+  if ($childExit -ne 0) {
+    $runFailed = $true
+    Write-Error "  ✗ $($file.Name) exited with code $childExit"
+  }
+}
+
+if ($runFailed) {
+  Write-Host "Base Setup FAILED — at least one run_files script did not succeed." -ForegroundColor Red
+  exit 1
 }
 
 # Clean up temp files in WSL (only if they were created and we're not in dry-run)

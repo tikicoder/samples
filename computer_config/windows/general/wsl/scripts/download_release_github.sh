@@ -1,4 +1,10 @@
 #!/bin/bash
+set -euo pipefail
+
+# Download a file from a GitHub release.
+# Usage: download_release_github.sh <repo_owner> <repo> <file_name> [version] [checksum_file]
+#   version: "latest" (default) or an explicit tag
+#   checksum_file: optional release asset used for sha256 verification
 
 repo_owner=$1
 repo=$2
@@ -14,22 +20,46 @@ if [ $# -gt 4 ]; then
 fi
 
 save_location="/tmp/github-release/${repo}"
-mkdir -p $save_location
+mkdir -p "$save_location"
 
-if [ $version == "latest" ]; then
-  download=1                                                                                                              
-  while [ $download -eq 1 ]; do
-   curl --retry 5 --max-time 300 -s https://api.github.com/repos/${repo_owner}/${repo}/releases/latest > $save_location/latest.json
-   version=$(cat $save_location/latest.json | jq -r '.tag_name' 2>/dev/null)
-   if [ $? -eq 0 ]; then
-     download=0
-   fi
- done
+# Resolve "latest" with bounded retries — never proceed with null/empty.
+if [ "$version" == "latest" ]; then
+  version=""
+  attempt=0
+  max_attempts=5
+  while [ $attempt -lt $max_attempts ]; do
+    if curl --retry 3 --max-time 300 -fsSL "https://api.github.com/repos/${repo_owner}/${repo}/releases/latest" -o "$save_location/latest.json"; then
+      version=$(jq -r '.tag_name // empty' "$save_location/latest.json" 2>/dev/null || true)
+    fi
+    if [ -n "$version" ] && [ "$version" != "null" ]; then
+      break
+    fi
+    attempt=$((attempt + 1))
+    echo "WARNING: GitHub API lookup failed (attempt ${attempt}/${max_attempts}); retrying in 5s..." >&2
+    sleep 5
+  done
+  if [ -z "$version" ] || [ "$version" == "null" ]; then
+    echo "ERROR: could not resolve latest release for ${repo_owner}/${repo}" >&2
+    exit 1
+  fi
 fi
 
 echo "Download Version: $version"
-wget https://github.com/${repo_owner}/${repo}/releases/download/${version}/${file_name} -q -O "${save_location}/${file_name}"
 
-if [ ! -z "${checksum_file}" ]; then
-  wget https://github.com/${repo_owner}/${repo}/releases/download/${version}/${checksum_file} -q -O "${save_location}/${checksum_file}"
+if ! curl -fsSL "https://github.com/${repo_owner}/${repo}/releases/download/${version}/${file_name}" -o "${save_location}/${file_name}"; then
+  echo "ERROR: failed to download ${file_name} from ${version}" >&2
+  exit 1
+fi
+
+if [ -n "${checksum_file}" ]; then
+  if curl -fsSL "https://github.com/${repo_owner}/${repo}/releases/download/${version}/${checksum_file}" -o "${save_location}/${checksum_file}"; then
+    if (cd "$save_location" && sha256sum -c --status "$checksum_file"); then
+      echo "Checksum verified: ${file_name}"
+    else
+      echo "ERROR: checksum verification FAILED for ${file_name}" >&2
+      exit 1
+    fi
+  else
+    echo "WARNING: failed to download checksum file ${checksum_file} — download left unverified" >&2
+  fi
 fi
