@@ -54,21 +54,50 @@ fi
 
 current_user=$(whoami)
 
+# --- Manual / skipped items notice ---
+# Printed in BOTH dry-run and apply mode so nothing is silently omitted.
+# Keep this list in sync with anything deliberately NOT automated below.
+print_skipped_notice() {
+    cat << 'EOF'
+
+============================================================
+ SKIPPED / MANUAL-ONLY ITEMS (not installed automatically)
+============================================================
+ * ttf-mscorefonts-installer — requires interactive EULA
+   acceptance and downloads from a flaky sourceforge mirror,
+   so it is deliberately excluded from automation.
+   Optional; only needed for exact MS-font fidelity when
+   opening Office documents authored with Arial/Times New
+   Roman/Comic Sans. Install manually if you want it:
+     sudo apt install ttf-mscorefonts-installer
+============================================================
+
+EOF
+}
+print_skipped_notice
+
+# --- apt hardening (modern stance, once per run) ---
+# 1. Noninteractive frontend so no prompt can stall provisioning.
+export DEBIAN_FRONTEND=noninteractive
+# 2. Bounded retries + cache-bypassing refresh: the classic "Hash Sum mismatch"
+#    happens when /var/lib/apt/lists is stale relative to a just-updated mirror;
+#    a fresh, retried index makes it self-healing instead of fatal.
+sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
+
 cd ~
 if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then
     dr bash "$general_tmp_dir/disable_sudo_pass.sh" "$current_user"
 fi
 
 dr sudo apt list --upgradable 2>/dev/null || true
-dr sudo apt update
 dr sudo apt upgrade -y
 
-dr sudo apt install -y ca-certificates dbus-user-session
-dr sudo apt install -y fonts-dejavu-core fonts-liberation \
-    fonts-noto-color-emoji fonts-noto-cjk ttf-mscorefonts-installer
+# Base packages — one consolidated install (fewer resolution passes, faster).
+dr sudo apt install -y ca-certificates dbus-user-session \
+    fonts-dejavu-core fonts-liberation \
+    fonts-noto-color-emoji fonts-noto-cjk \
+    dos2unix
 dr sudo apt -y install "python$(python3 -c 'import sys; print(f"{sys.version_info[:][0]}.{sys.version_info[:][1]}")')-venv"
-
-dr sudo apt install -y --fix-missing dos2unix
 
 dr mkdir -p "${HOME}/.local/bin"
 dr sudo chown -R "${current_user}:${current_user}" "${HOME}/.local"

@@ -34,6 +34,13 @@ if [ -z "$general_tmp_dir" ]; then
   exit 1
 fi
 
+# --- apt hardening (modern stance) ---
+export DEBIAN_FRONTEND=noninteractive
+# Bounded retries + cache-bypassing refresh so a stale apt index (the usual
+# cause of "Hash Sum mismatch" after a mirror update) self-heals instead of
+# aborting the run.
+sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
+
 # Helper: print what would happen in dry-run, or execute the command
 dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
 
@@ -85,16 +92,12 @@ mkdir -p $tmp_directory
 pushd $tmp_directory
 dr sudo mkdir -p "$apt_keyrings"
 
-dr sudo apt update
 dr sudo apt upgrade -y
 
 touch "${HOME}/.gtk-bookmarks"
 chmod 644 "${HOME}/.gtk-bookmarks"
-# Base Packages Install
-dr sudo apt install -y make bash-completion git pylint
-
-echo "Installing GOLANG"
-dr sudo apt install -y golang-go
+# Base Packages Install — consolidated into one resolution pass
+dr sudo apt install -y make bash-completion git pylint golang-go
 
 if [ $(grep -ic "\"\$HOME/.local/bin\"" "${user_home}/.profile") -lt 1 ]; then
   cat >> "${user_home}/.profile" << EOF
@@ -189,9 +192,7 @@ if [ ! -z "$(command -v code)" ]; then
   dr code --install-extension ms-python.vscode-python-envs
 fi
 
-echo "install normal zip/unzip"
-# adding the ability to zip/unzip
-dr sudo apt-get install -y zip unzip
+dr sudo apt install -y zip unzip
 
 echo "Insall MS packages"
 declare repo_version=$(if command -v lsb_release &> /dev/null; then lsb_release -r -s; else grep -oP '(?<=^VERSION_ID=).+' /etc/os-release | tr -d '"'; fi)
@@ -220,17 +221,14 @@ fi
 # Python 3.9
 # apt install -y python3.9
 
-echo "install genisoimage"
-# Install genisoimage helpful for converting AWS Linux 2 to Azure
+# genisoimage: helpful for converting AWS Linux 2 to Azure
 dr sudo apt install -y genisoimage
 
-echo "install graphviz"
-# GraphViz this is a useful tool for graphing and is used for Diagramming as Code.
-# https://graphviz.gitlab.io/download/
+# GraphViz: diagramming as code
 dr sudo apt install -y graphviz
 
-echo "install powershell"
-dr sudo apt-get install -y powershell
+# PowerShell (from the microsoft repo added above)
+dr sudo apt install -y powershell
 
 # look into asds
 # https://asdf-vm.com/
@@ -278,7 +276,7 @@ dr echo "" >> "${user_bash_file}"
 echo "Docker Setup"
 # Docker engine — install from official repo (no Docker Desktop)
 # https://docs.docker.com/engine/install/ubuntu/
-dr sudo apt-get -y install \
+dr sudo apt install -y \
   ca-certificates \
   curl \
   gnupg \
@@ -295,7 +293,7 @@ if [ "$_mode" = "apply" ]; then
   # Install Docker engine — full package including containerd + compose plugin
   if ! apt-get update -y 2>/dev/null; then
     echo "Docker repo not yet available for this Ubuntu release — falling back to distro packages"
-    dr sudo apt-get -y install docker.io docker-compose-plugin
+    dr sudo apt install -y docker.io docker-compose-plugin
   else
     dr sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
   fi
@@ -310,15 +308,11 @@ fi
 
 echo "Docker setup complete. Run 'newgrp docker' or re-login for group changes."
 
-echo "JQ"
-# JQ
-# https://hub.docker.com/r/stedolan/jq
+# jq
 dr sudo apt install -y jq
 
-echo "yamllint"
 # yamllint
-# https://github.com/adrienverge/yamllint
-dr sudo apt-get install -y yamllint
+dr sudo apt install -y yamllint
 
 echo "yq"
 # mikefarah yaml (JQ but for yaml)
@@ -333,8 +327,8 @@ if download_release_github "mikefarah" "yq" "${yq_binary}" "latest"; then
   fi
 fi
 
-echo "7zip"
-dr sudo apt install 7zip
+# 7zip
+dr sudo apt install -y 7zip
 # https://www.7-zip.org/download.html
 # sevenZip_version="2301-linux-x64"
 # sevenZip_version_url="https://www.7-zip.org/a/7z${sevenZip_version}.tar.xz"
@@ -364,7 +358,6 @@ if [ "$_mode" = "apply" ]; then
   curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg status=none
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
 fi
-dr sudo apt update -y
 dr sudo apt install -y gh
 
 echo "az cli"
@@ -436,7 +429,6 @@ echo "kubectl"
 # rm -Rf /tmp/kube
 
 # kubectl install - pkg manager
-dr sudo apt-get install -y apt-transport-https ca-certificates curl
 if [ ! -d "/etc/apt/keyrings" ]; then
   dr sudo mkdir -p -m 755 /etc/apt/keyrings
 fi
@@ -446,7 +438,7 @@ if [ "$_mode" = "apply" ]; then
   echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
 fi
 dr sudo apt-get update
-dr sudo apt-get install -y kubectl
+dr sudo apt install -y kubectl
 
 # kind — run local Kubernetes clusters using Docker containers
 # Official install: https://kind.sigs.k8s.io/docs/user/quick-start/
@@ -742,13 +734,12 @@ fi
 # Install dotNet
 # https://learn.microsoft.com/en-us/dotnet/core/install/linux-ubuntu
 
-dr sudo apt-get update;
+dr sudo apt update
 
 echo "dotNet 8 (current LTS)"
 # .NET 6 expired Dec 2024 — no patches
 # .NET 7 expired May 2025 — no patches
-dr sudo apt-get install -y dotnet-sdk-8.0
-dr sudo apt-get install -y aspnetcore-runtime-8.0 dotnet-runtime-8.0
+dr sudo apt install -y dotnet-sdk-8.0 aspnetcore-runtime-8.0 dotnet-runtime-8.0
 
 # Installing ClojureCLR as a dotnet tool
 if [ "$_mode" = "apply" ]; then

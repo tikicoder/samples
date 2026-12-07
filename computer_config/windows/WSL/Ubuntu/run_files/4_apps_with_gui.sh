@@ -21,7 +21,23 @@ if [ $# -lt 1 ]; then
     exit 1
 fi
 
-general_tmp_dir="$1"
+# Accept the tmp directory as the first non-flag positional argument
+# (robust whether the caller passes "script <tmpdir>" or "script --dry-run <tmpdir>").
+general_tmp_dir=""
+for _a in "$@"; do
+  case "$_a" in
+    --dry-run|--apply) ;;
+    *) general_tmp_dir="$_a"; break ;;
+  esac
+done
+if [ -z "$general_tmp_dir" ]; then
+  echo "ERROR: no <tmp_directory> argument given" >&2
+  exit 1
+fi
+
+# --- apt hardening (modern stance) ---
+export DEBIAN_FRONTEND=noninteractive
+sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
 
 # Helper: print what would happen in dry-run, or execute the command
 dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
@@ -47,8 +63,7 @@ tmp_directory=$1
 mkdir -p $tmp_directory
 pushd $tmp_directory
 
-dr sudo apt install -y gnome-text-editor
-dr sudo apt install -y gedit gimp nautilus vlc x11-apps gtk2-engines-pixbuf
+dr sudo apt install -y gnome-text-editor gedit gimp nautilus vlc x11-apps gtk2-engines-pixbuf
 
 mkdir chrome
 pushd chrome
@@ -65,14 +80,15 @@ rm -Rf chrome
 mkdir edge
 pushd edge
 
-## Microsoft Edge Dev Browser
-# dr sudo curl https://packages.microsoft.com/repos/edge/pool/main/m/microsoft-edge-dev/microsoft-edge-dev_101.0.1193.0-1_amd64.deb -o /tmp/edge.deb
-# dr sudo apt install /tmp/edge.deb -y
-
-## Microsoft Edge Stable Browser
-dr sudo wget -O browser.deb 'https://packages.microsoft.com/repos/edge/pool/main/m/microsoft-edge-stable/microsoft-edge-stable_141.0.3537.57-1_amd64.deb?brand=M102'
+## Microsoft Edge Stable Browser — use the official repo method so the version
+## is never pinned in this script (a hardcoded pool URL 404s when MS rotates).
 if [ "$_mode" = "apply" ]; then
-  dr sudo apt install -f -y ./browser.deb
+  if ! grep -rqs 'packages.microsoft.com/repos/edge' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
+    curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | sudo gpg --dearmor -o /usr/share/keyrings/microsoft-edge.gpg
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-edge.gpg] https://packages.microsoft.com/repos/edge stable main" | sudo tee /etc/apt/sources.list.d/microsoft-edge.list > /dev/null
+  fi
+  dr sudo apt update
+  dr sudo apt install -y microsoft-edge-stable
 fi
 
 popd

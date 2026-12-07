@@ -21,7 +21,18 @@ if [ $# -lt 1 ]; then
     exit 1
 fi
 
-general_tmp_dir="$1"
+# Accept the tmp directory as the first non-flag positional argument.
+general_tmp_dir=""
+for _a in "$@"; do
+  case "$_a" in
+    --dry-run|--apply) ;;
+    *) general_tmp_dir="$_a"; break ;;
+  esac
+done
+if [ -z "$general_tmp_dir" ]; then
+  echo "ERROR: no <tmp_directory> argument given" >&2
+  exit 1
+fi
 
 # Helper: print what would happen in dry-run, or execute the command
 dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }

@@ -98,8 +98,11 @@ function Merge-IniFile {
     foreach ($line in $templateLines) {
         $trimmed = $line.Trim()
 
-        # Check for user opt-out marker
-        if ($trimmed -imatch '^#.*AUTO_CONFIG\s*=\s*(MANUAL|OFF|DISABLED)\b') {
+        # Check for user opt-out marker. NOTE: only match lines where the marker
+        # is the entire comment (no leading text) — an earlier looser pattern
+        # false-positived on documentation comments like
+        # "#   # AUTO_CONFIG=MANUAL  → skip entire file".
+        if ($trimmed -imatch '^#+\s*AUTO_CONFIG\s*=\s*(MANUAL|OFF|DISABLED)\s*$') {
             Write-Host "  ⏭ Skipping INI config (user opted out via marker)" -ForegroundColor Yellow
             return $false
         }
