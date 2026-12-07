@@ -199,8 +199,15 @@ if (-not $mergedContent) {
   if (-not $Apply.IsPresent) {
     Write-Host "[DRY RUN] Would write merged /etc/wsl.conf" -ForegroundColor Magenta
   } else {
-    $mergedContent | wsl -d $distroName bash -c "cat > /etc/wsl.conf"
-    Write-Host "  ✅ /etc/wsl.conf updated successfully." -ForegroundColor Green
+    # Write via sudo tee: the pipe target runs as the default user, and a
+    # plain `cat > /etc/wsl.conf` fails with "Permission denied" when the
+    # user is not root and sudo password is required (first run).
+    $mergedContent | wsl -d $distroName bash -c "sudo tee /etc/wsl.conf > /dev/null"
+    if ($LASTEXITCODE -ne 0) {
+      Write-Error "  ✗ Failed to write /etc/wsl.conf (exit $LASTEXITCODE)"
+    } else {
+      Write-Host "  ✅ /etc/wsl.conf updated successfully." -ForegroundColor Green
+    }
   }
 }
 

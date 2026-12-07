@@ -36,7 +36,16 @@ if [ -z "$general_tmp_dir" ]; then
 fi
 
 # Helper: print what would happen in dry-run, or execute the command
-dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
+# Dry-run helper. In dry-run mode this ONLY prints to the terminal (via a
+# dedicated fd 3 below) and never writes to stdout, so constructs like
+# `dr echo x >> file` or `dr curl ... | bash` can no longer leak
+# "[DRY RUN] Would: ..." text into real files or pipe it into real commands.
+if [ "$_mode" = "dry-run" ]; then
+    dr() { echo "[DRY RUN] Would: $*" >&3; }
+    exec 3>&1
+else
+    dr() { "$@"; }
+fi
 
 if [ "$_mode" = "dry-run" ]; then
     echo "[DRY RUN] 2_alias.sh: no changes will be written."

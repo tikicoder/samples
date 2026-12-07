@@ -36,13 +36,30 @@ fi
 
 # --- apt hardening (modern stance) ---
 export DEBIAN_FRONTEND=noninteractive
-# Bounded retries + cache-bypassing refresh so a stale apt index (the usual
-# cause of "Hash Sum mismatch" after a mirror update) self-heals instead of
-# aborting the run.
-sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
+# Persistent apt options: bounded retries + cache-bypass. The classic
+# "Hash Sum mismatch" happens when /var/lib/apt/lists is stale relative to a
+# just-updated mirror; No-Cache forces fresh lists and Retries=5 rides out
+# transient mirror/CDN hiccups (including the tls: bad record MAC you saw).
+if [ ! -f /etc/apt/apt.conf.d/99tikicoder ]; then
+  sudo tee /etc/apt/apt.conf.d/99tikicoder > /dev/null << 'EOF'
+Acquire::Retries "5";
+Acquire::http::No-Cache "true";
+Acquire::https::No-Cache "true";
+EOF
+fi
+sudo apt update
 
 # Helper: print what would happen in dry-run, or execute the command
-dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
+# Dry-run helper. In dry-run mode this ONLY prints to the terminal (via a
+# dedicated fd 3 below) and never writes to stdout, so constructs like
+# `dr echo x >> file` or `dr curl ... | bash` can no longer leak
+# "[DRY RUN] Would: ..." text into real files or pipe it into real commands.
+if [ "$_mode" = "dry-run" ]; then
+    dr() { echo "[DRY RUN] Would: $*" >&3; }
+    exec 3>&1
+else
+    dr() { "$@"; }
+fi
 
 if [ "$_mode" = "dry-run" ]; then
     echo "[DRY RUN] 1_init.sh: no changes will be written."
@@ -52,7 +69,16 @@ fi
 # Source shared bash utilities if available (realpath fallback, GitHub download
 # helpers). NOTE: source AFTER _mode/dr are defined; download_release_github
 # resolves "latest" with bounded retries and verifies checksums when given one.
-sh_common="$(dirname "$(realpath "$0")")/../../../general/wsl/bash-helpers/common.sh"
+# Resolve common.sh robustly: the script may run from its source location OR
+# from a copied temp dir (/tmp/general_setup_temp). Try the relative path
+# first, then walk up from the script dir looking for the repo layout.
+sh_common=""
+for _cand in \
+    "$(dirname "$(realpath "$0")")/../../../general/wsl/bash-helpers/common.sh" \
+    "$(dirname "$(realpath "$0")")/../../general/wsl/bash-helpers/common.sh" \
+    "/home/$(whoami)/projects/git/tikicoder/samples/samples/computer_config/windows/general/wsl/bash-helpers/common.sh"; do
+  if [ -f "$_cand" ]; then sh_common="$_cand"; break; fi
+done
 if [ -f "$sh_common" ]; then . "$sh_common"; fi
 
 # Self-contained realpath fallback (only when coreutils realpath is missing).
@@ -196,7 +222,9 @@ dr sudo apt install -y zip unzip
 
 echo "Insall MS packages"
 declare repo_version=$(if command -v lsb_release &> /dev/null; then lsb_release -r -s; else grep -oP '(?<=^VERSION_ID=).+' /etc/os-release | tr -d '"'; fi)
-dr wget https://packages.microsoft.com/config/ubuntu/$repo_version/packages-microsoft-prod.deb -O packages-microsoft-prod.deb
+if [ "$_mode" = "apply" ]; then
+  wget -q https://packages.microsoft.com/config/ubuntu/$repo_version/packages-microsoft-prod.deb -O packages-microsoft-prod.deb
+fi
 
 dr sudo dpkg -i packages-microsoft-prod.deb
 if [ "$_mode" = "apply" ]; then
@@ -349,7 +377,11 @@ if [ "$nvm_version" == "latest" ]; then
   nvm_version=$(resolve_github_version "nvm-sh" "nvm" "latest" 2>/dev/null || echo "v0.40.1")
 fi
 
-dr curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install.sh" | bash
+if [ "$_mode" = "apply" ]; then
+  curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install.sh" | bash
+else
+  echo "[DRY RUN] Would install nvm ${nvm_version}"
+fi
 
 echo "gh cli"
 # GitHub CLI
@@ -364,7 +396,11 @@ echo "az cli"
 # Azure CLI
 # https://docs.microsoft.com/en-us/cli/azure/run-azure-cli-docker
 # https://docs.microsoft.com/en-us/cli/azure/install-azure-cli-linux?pivots=apt
-dr curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
+if [ "$_mode" = "apply" ]; then
+  curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
+else
+  echo "[DRY RUN] Would install Azure CLI via aka.ms/InstallAzureCLIDeb"
+fi
 # Enable az auto-upgrade + dynamic extensions (no-ops in dry-run)
 if [ "$_mode" = "apply" ]; then
   az config set auto-upgrade.enable=yes 2>/dev/null || true
@@ -412,9 +448,13 @@ echo "aws cli"
 # https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2-docker.html
 mkdir -p /tmp/aws
 pushd /tmp/aws
-dr curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
-dr unzip awscliv2.zip
-dr sudo ./aws/install
+if [ "$_mode" = "apply" ]; then
+  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+  unzip -o awscliv2.zip
+  sudo ./aws/install
+else
+  echo "[DRY RUN] Would install AWS CLI v2"
+fi
 popd
 rm -Rf /tmp/aws
 
@@ -442,12 +482,16 @@ dr sudo apt install -y kubectl
 
 # kind — run local Kubernetes clusters using Docker containers
 # Official install: https://kind.sigs.k8s.io/docs/user/quick-start/
-(
-  set -x; cd "$(mktemp -d)" &&
-  curl -Lo ./kind "https://dl.k8s.io/kind/releases/latest/download/kind-linux-$(uname -m)" &&
-  chmod +x ./kind &&
-  dr sudo mv ./kind /usr/local/bin/kind
-)
+if [ "$_mode" = "apply" ]; then
+  (
+    set -x; cd "$(mktemp -d)" &&
+    curl -fsSL -o ./kind "https://dl.k8s.io/kind/releases/latest/download/kind-linux-$(uname -m)" &&
+    chmod +x ./kind &&
+    sudo mv ./kind /usr/local/bin/kind
+  )
+else
+  echo "[DRY RUN] Would install kind (latest)"
+fi
 
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
 if [ $(grep -ic "source <(kubectl completion bash)" "${user_bash_file}" ) -lt 1  ]; then
@@ -470,6 +514,7 @@ fi
 
 # krew for kubectl - Plugins Manager
 # https://krew.sigs.k8s.io/docs/user-guide/setup/install/
+if [ "$_mode" = "apply" ]; then
 (
   set -x; cd "$(mktemp -d)" &&
   OS="$(uname | tr '[:upper:]' '[:lower:]')" &&
@@ -479,6 +524,9 @@ fi
   tar zxvf "${KREW}.tar.gz" &&
   ./"${KREW}" install krew
 )
+else
+  echo "[DRY RUN] Would install krew"
+fi
 
 dr echo 'export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"' >> "${user_bash_file}"
 dr echo "" >> "${user_bash_file}"
@@ -491,14 +539,18 @@ fi
 
 # kubectx + kubens: Power tools for kubectl (as separate binaries, not krew plugins)
 # https://github.com/ahmetb/kubectx — installed as standalone scripts for reliability
-(
-  set -x; cd "$(mktemp -d)" &&
-  dr curl -Lo ./kubectx https://raw.githubusercontent.com/ahmetb/kubectx/master/kubectx &&
-  dr curl -Lo ./kubens https://raw.githubusercontent.com/ahmetb/kubectx/master/kubens &&
-  dr chmod +x ./kubectx ./kubens &&
-  dr sudo mv ./kubectx /usr/local/bin/kubectx &&
-  dr sudo mv ./kubens /usr/local/bin/kubens
-)
+if [ "$_mode" = "apply" ]; then
+  (
+    set -x; cd "$(mktemp -d)" &&
+    curl -fsSL -o ./kubectx https://raw.githubusercontent.com/ahmetb/kubectx/master/kubectx &&
+    curl -fsSL -o ./kubens https://raw.githubusercontent.com/ahmetb/kubectx/master/kubens &&
+    chmod +x ./kubectx ./kubens &&
+    sudo mv ./kubectx /usr/local/bin/kubectx &&
+    sudo mv ./kubens /usr/local/bin/kubens
+  )
+else
+  echo "[DRY RUN] Would install kubectx + kubens"
+fi
 
 # kind cluster defaults — create default based on system resources with user override support
 # Config template: general/wsl/config/kind-config.yaml (base) + ~/.local/config/kind-config-user.yaml (user override, takes precedence)
@@ -564,12 +616,16 @@ EOF
 
 # Cilium — eBPF-based CNI for kind clusters (replaces kube-proxy, enables native NetworkPolicy + service mesh)
 # https://docs.cilium.io/ — zero-trust networking with visibility and performance
-(
-  set -x; cd "$(mktemp -d)" &&
-  dr curl -Lo ./cilium.tar.gz https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz &&
-  dr tar -xzf ./cilium.tar.gz &&
-  dr sudo mv ./cilium /usr/local/bin/cilium
-)
+if [ "$_mode" = "apply" ]; then
+  (
+    set -x; cd "$(mktemp -d)" &&
+    curl -fsSL -o ./cilium.tar.gz https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz &&
+    tar -xzf ./cilium.tar.gz &&
+    sudo mv ./cilium /usr/local/bin/cilium
+  )
+else
+  echo "[DRY RUN] Would install cilium CLI"
+fi
 
 # Deploy Cilium to the default kind cluster if it exists (idempotent — safe to re-run)
 if kind get clusters 2>/dev/null | grep -q "^default$"; then
@@ -700,7 +756,7 @@ echo "steampipe"
 # Install steampipe
 # https://steampipe.io/downloads
 if [ "$_mode" = "apply" ]; then
-  dr sudo /bin/sh -c "$(curl -fsSL https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
+  sudo /bin/sh -c "$(curl -fsSL https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
   steampipe plugin install steampipe 2>/dev/null || true
 else
   echo "[DRY RUN] Would install steampipe (+ steampipe plugin)"
@@ -709,7 +765,11 @@ fi
 echo "poetry"
 # Install Poetry
 # https://python-poetry.org/docs/master/#installing-with-the-official-installer
-dr curl -sSL https://install.python-poetry.org | python3 -
+if [ "$_mode" = "apply" ]; then
+  curl -sSL https://install.python-poetry.org | python3 -
+else
+  echo "[DRY RUN] Would install poetry via official installer"
+fi
 
 echo "dotnet"
 # Make sure things are removed

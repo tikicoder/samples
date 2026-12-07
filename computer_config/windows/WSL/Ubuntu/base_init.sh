@@ -27,7 +27,16 @@ fi
 general_tmp_dir="$1"
 
 # Helper: print what would happen in dry-run, or execute the command
-dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
+# Dry-run helper. In dry-run mode this ONLY prints to the terminal (via a
+# dedicated fd 3 below) and never writes to stdout, so constructs like
+# `dr echo x >> file` or `dr curl ... | bash` can no longer leak
+# "[DRY RUN] Would: ..." text into real files or pipe it into real commands.
+if [ "$_mode" = "dry-run" ]; then
+    dr() { echo "[DRY RUN] Would: $*" >&3; }
+    exec 3>&1
+else
+    dr() { "$@"; }
+fi
 
 if [ "$_mode" = "dry-run" ]; then
     echo "[DRY RUN] base_init.sh: no changes will be written."
@@ -81,10 +90,18 @@ print_skipped_notice
 # --- apt hardening (modern stance, once per run) ---
 # 1. Noninteractive frontend so no prompt can stall provisioning.
 export DEBIAN_FRONTEND=noninteractive
-# 2. Bounded retries + cache-bypassing refresh: the classic "Hash Sum mismatch"
-#    happens when /var/lib/apt/lists is stale relative to a just-updated mirror;
-#    a fresh, retried index makes it self-healing instead of fatal.
-sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
+# 2. Persistent apt options: bounded retries + cache-bypass. The classic
+#    "Hash Sum mismatch" happens when /var/lib/apt/lists is stale relative to
+#    a just-updated mirror; No-Cache forces fresh lists and Retries=5 rides
+#    out transient mirror/CDN hiccups.
+if [ ! -f /etc/apt/apt.conf.d/99tikicoder ]; then
+  sudo tee /etc/apt/apt.conf.d/99tikicoder > /dev/null << 'EOF'
+Acquire::Retries "5";
+Acquire::http::No-Cache "true";
+Acquire::https::No-Cache "true";
+EOF
+fi
+sudo apt update
 
 cd ~
 if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then

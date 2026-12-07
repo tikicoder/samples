@@ -40,7 +40,16 @@ export DEBIAN_FRONTEND=noninteractive
 sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
 
 # Helper: print what would happen in dry-run, or execute the command
-dr() { if [ "$_mode" = "dry-run" ]; then echo "[DRY RUN] Would: $*"; else "$@"; fi }
+# Dry-run helper. In dry-run mode this ONLY prints to the terminal (via a
+# dedicated fd 3 below) and never writes to stdout, so constructs like
+# `dr echo x >> file` or `dr curl ... | bash` can no longer leak
+# "[DRY RUN] Would: ..." text into real files or pipe it into real commands.
+if [ "$_mode" = "dry-run" ]; then
+    dr() { echo "[DRY RUN] Would: $*" >&3; }
+    exec 3>&1
+else
+    dr() { "$@"; }
+fi
 
 if [ "$_mode" = "dry-run" ]; then
     echo "[DRY RUN] 4_apps_with_gui.sh: no changes will be written."
