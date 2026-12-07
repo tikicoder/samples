@@ -58,7 +58,8 @@ current_user=$(whoami)
 # Printed in BOTH dry-run and apply mode so nothing is silently omitted.
 # Keep this list in sync with anything deliberately NOT automated below.
 print_skipped_notice() {
-    cat << 'EOF'
+    if ! dpkg -s ttf-mscorefonts-installer &>/dev/null; then
+        cat << 'EOF'
 
 ============================================================
  SKIPPED / MANUAL-ONLY ITEMS (not installed automatically)
@@ -73,6 +74,7 @@ print_skipped_notice() {
 ============================================================
 
 EOF
+    fi
 }
 print_skipped_notice
 
