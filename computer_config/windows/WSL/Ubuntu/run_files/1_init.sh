@@ -125,7 +125,7 @@ chmod 644 "${HOME}/.gtk-bookmarks"
 # Base Packages Install — consolidated into one resolution pass
 dr sudo apt install -y make bash-completion git pylint golang-go
 
-if [ $(grep -ic "\"\$HOME/.local/bin\"" "${user_home}/.profile") -lt 1 ]; then
+if [ "$(grep -ic "\"\$HOME/.local/bin\"" "${user_home}/.profile" 2>/dev/null | head -1 || true)" -lt 1 ]; then
   cat >> "${user_home}/.profile" << EOF
 # set PATH so it includes user's private bin if it exists
 if [ -d "\$HOME/.local/bin" ]; then
@@ -134,7 +134,7 @@ fi
 EOF
 fi
 
-if [ $(grep -ic "\"\$HOME/bin/go/bin\"" "${user_home}/.profile") -lt 1 ]; then
+if [ "$(grep -ic "\"\$HOME/bin/go/bin\"" "${user_home}/.profile" 2>/dev/null | head -1 || true)" -lt 1 ]; then
   cat >> "${user_home}/.profile" << EOF
 # set PATH so it includes user's private golang bin if it exists
 if [ -d "\$HOME/.local/bin/go/bin" ]; then
@@ -269,7 +269,7 @@ for pkg in ca-certificates apt-transport-https curl; do
 done
 
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
-if [ "$(grep -ic 'export NODE_EXTRA_CA_CERTS=' "${user_bash_file}" 2>/dev/null || echo 0)" -lt 1 ]; then
+if [ "$(grep -ic 'export NODE_EXTRA_CA_CERTS=' "${user_bash_file}" 2>/dev/null | head -1 || true)" -lt 1 ]; then
   if [ "$_mode" = "apply" ]; then
     dr bash -c "{ echo ''; echo \"export NODE_EXTRA_CA_CERTS='\$(python3 -m certifi)'\"; echo ''; } >> '${user_bash_file}'"
   else
@@ -278,7 +278,7 @@ if [ "$(grep -ic 'export NODE_EXTRA_CA_CERTS=' "${user_bash_file}" 2>/dev/null |
 fi
 
 # Point bashrc at the user python venv (idempotent)
-if [ "$(grep -ic 'source "${HOME}/.local/python"' "${user_bash_file}" 2>/dev/null || echo 0)" -lt 1 ]; then
+if [ "$(grep -ic 'source "${HOME}/.local/python"' "${user_bash_file}" 2>/dev/null | head -1 || true)" -lt 1 ]; then
   if [ "$_mode" = "apply" ]; then
     dr bash -c "{ echo ''; echo '# this is to use my venv for python'; echo 'source \"\${HOME}/.local/python/bin/activate\"'; echo ''; } >> '${user_bash_file}'"
   else
@@ -502,7 +502,7 @@ else
 fi
 
 # This is designed to have Node use the Same CA as python so if something custom is there you should be good
-if [ $(grep -ic "source <(kubectl completion bash)" "${user_bash_file}" ) -lt 1  ]; then
+if [ "$(grep -ic "source <(kubectl completion bash)" "${user_bash_file}" 2>/dev/null | head -1 || true)" -lt 1 ]; then
   dr echo "" >> "${user_bash_file}"
   dr echo "source <(kubectl completion bash)" >> "${user_bash_file}"
   dr echo "complete -o default -F __start_kubectl k" >> "${user_bash_file}"

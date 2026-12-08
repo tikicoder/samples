@@ -1,4 +1,4 @@
-param([switch]$Apply)
+﻿param([switch]$Apply)
 
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
@@ -23,5 +23,6 @@ if (Test-Path "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_di
 Copy-item -Force -Path $(Join-Path -Path $scriptPath_init -ChildPath "$($app_name).sh" ) -Destination "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\$($app_name).sh"
 
 
-wsl -d $general_defaults.main_distro bash "'$($general_defaults.tmp_directory)/$($app_name).sh'" "'$($general_defaults.tmp_directory)'"
+$modeArg = if ($Apply.IsPresent) { "--apply" } else { "--dry-run" }
+wsl -d $general_defaults.main_distro bash "'$($general_defaults.tmp_directory)/$($app_name).sh'" "$modeArg" "'$($general_defaults.tmp_directory)'"
 wsl -d $general_defaults.main_distro rm "$($general_defaults.tmp_directory)/$($app_name).sh"
