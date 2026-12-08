@@ -112,9 +112,13 @@ dr sudo apt list --upgradable 2>/dev/null || true
 dr sudo apt upgrade -y
 
 # Base packages — one consolidated install (fewer resolution passes, faster).
+# fonts-noto-cjk (61 MB) is intentionally NOT installed: it is the one package
+# that consistently fails with "Hash Sum mismatch" from archive.ubuntu.com on
+# this network, and CJK rendering is already provided by WSLg's fontconfig
+# fallback. Re-add here only if you actually see tofu boxes in CJK documents.
 dr sudo apt install -y ca-certificates dbus-user-session \
     fonts-dejavu-core fonts-liberation \
-    fonts-noto-color-emoji fonts-noto-cjk \
+    fonts-noto-color-emoji \
     dos2unix
 dr sudo apt -y install "python$(python3 -c 'import sys; print(f"{sys.version_info[:][0]}.{sys.version_info[:][1]}")')-venv"
 

@@ -88,8 +88,16 @@ download_release_github() {
 
     mkdir -p "$dest_dir"
     if [ ! -f "${dest_dir}/${filename}" ]; then
-        if ! curl -fsSL "$url" -o "${dest_dir}/${filename}"; then
+        # --retry-all-errors rides out transient TLS breaks (bad record MAC)
+        # that plain --retry does not cover; verify size afterwards.
+        if ! curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$url" -o "${dest_dir}/${filename}"; then
             echo "ERROR: failed to download ${url}" >&2
+            rm -f "${dest_dir}/${filename}"
+            return 1
+        fi
+        if [ ! -s "${dest_dir}/${filename}" ]; then
+            echo "ERROR: downloaded file is empty: ${url}" >&2
+            rm -f "${dest_dir}/${filename}"
             return 1
         fi
     fi

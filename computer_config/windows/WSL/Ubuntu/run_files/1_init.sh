@@ -312,11 +312,19 @@ dr sudo apt install -y \
 
 # Docker repo setup — in dry-run, skip the curl|gpg and tee pipelines entirely:
 # piping dry-run placeholder text into gpg/dd/tee would create garbage files.
+# Idempotent: if ANY docker repo definition already exists (docker.list OR the
+# modern docker.sources format), do not add a second one — duplicate sources
+# with different signed-by paths make apt fail with "Conflicting values set
+# for option Signed-By".
 if [ "$_mode" = "apply" ]; then
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
-  echo \
-    "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu \
-    $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+  if grep -rqs "download.docker.com" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
+    echo "[docker] apt repo already configured — skipping repo setup"
+  else
+    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://download.docker.com/linux/ubuntu/gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+    echo \
+      "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu \
+      $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+  fi
 
   # Install Docker engine — full package including containerd + compose plugin
   if ! apt-get update -y 2>/dev/null; then
@@ -378,7 +386,7 @@ if [ "$nvm_version" == "latest" ]; then
 fi
 
 if [ "$_mode" = "apply" ]; then
-  curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install.sh" | bash
+  curl -o- --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_version}/install.sh" | bash
 else
   echo "[DRY RUN] Would install nvm ${nvm_version}"
 fi
@@ -387,7 +395,7 @@ echo "gh cli"
 # GitHub CLI
 # https://github.com/cli/cli/blob/trunk/docs/install_linux.md
 if [ "$_mode" = "apply" ]; then
-  curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg status=none
+  curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg status=none
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
 fi
 dr sudo apt install -y gh
@@ -397,7 +405,7 @@ echo "az cli"
 # https://docs.microsoft.com/en-us/cli/azure/run-azure-cli-docker
 # https://docs.microsoft.com/en-us/cli/azure/install-azure-cli-linux?pivots=apt
 if [ "$_mode" = "apply" ]; then
-  curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
+  curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://aka.ms/InstallAzureCLIDeb | sudo bash
 else
   echo "[DRY RUN] Would install Azure CLI via aka.ms/InstallAzureCLIDeb"
 fi
@@ -449,7 +457,7 @@ echo "aws cli"
 mkdir -p /tmp/aws
 pushd /tmp/aws
 if [ "$_mode" = "apply" ]; then
-  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+  curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
   unzip -o awscliv2.zip
   sudo ./aws/install
 else
@@ -473,8 +481,8 @@ if [ ! -d "/etc/apt/keyrings" ]; then
   dr sudo mkdir -p -m 755 /etc/apt/keyrings
 fi
 if [ "$_mode" = "apply" ]; then
-  sTBL=$(curl -fsSL https://dl.k8s.io/release/stable.txt | sed -E "s#^v[0-9]+\.([0-9]+)\..*#v\1#")
-  curl -fsSL "https://pkgs.k8s.io/core:/stable:${sTBL}/deb/Release.key" | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+  sTBL=$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://dl.k8s.io/release/stable.txt | sed -E "s#^v[0-9]+\.([0-9]+)\..*#v\1#")
+  curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://pkgs.k8s.io/core:/stable:${sTBL}/deb/Release.key" | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
   echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
 fi
 dr sudo apt-get update
@@ -485,7 +493,7 @@ dr sudo apt install -y kubectl
 if [ "$_mode" = "apply" ]; then
   (
     set -x; cd "$(mktemp -d)" &&
-    curl -fsSL -o ./kind "https://dl.k8s.io/kind/releases/latest/download/kind-linux-$(uname -m)" &&
+    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kind "https://dl.k8s.io/kind/releases/latest/download/kind-linux-$(uname -m)" &&
     chmod +x ./kind &&
     sudo mv ./kind /usr/local/bin/kind
   )
@@ -505,7 +513,7 @@ fi
 if [ "$_mode" = "apply" ]; then
   mkdir -p /tmp/kube
   pushd /tmp/kube
-  curl -fsSL -o kubectl-convert "https://dl.k8s.io/release/$(curl -fsSL -L https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl-convert"
+  curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o kubectl-convert "https://dl.k8s.io/release/$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -L https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl-convert"
   chmod 755 kubectl-convert
   mv ./kubectl-convert "${user_home}/.local/bin/kubectl-convert"
   popd
@@ -520,7 +528,7 @@ if [ "$_mode" = "apply" ]; then
   OS="$(uname | tr '[:upper:]' '[:lower:]')" &&
   ARCH="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/\(arm\)\(64\)\?.*/\1\2/' -e 's/aarch64$/arm64/')" &&
   KREW="krew-${OS}_${ARCH}" &&
-  curl -fsSLO "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW}.tar.gz" &&
+  curl -fsSLO --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW}.tar.gz" &&
   tar zxvf "${KREW}.tar.gz" &&
   ./"${KREW}" install krew
 )
@@ -542,8 +550,8 @@ fi
 if [ "$_mode" = "apply" ]; then
   (
     set -x; cd "$(mktemp -d)" &&
-    curl -fsSL -o ./kubectx https://raw.githubusercontent.com/ahmetb/kubectx/master/kubectx &&
-    curl -fsSL -o ./kubens https://raw.githubusercontent.com/ahmetb/kubectx/master/kubens &&
+    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kubectx https://raw.githubusercontent.com/ahmetb/kubectx/master/kubectx &&
+    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kubens https://raw.githubusercontent.com/ahmetb/kubectx/master/kubens &&
     chmod +x ./kubectx ./kubens &&
     sudo mv ./kubectx /usr/local/bin/kubectx &&
     sudo mv ./kubens /usr/local/bin/kubens
@@ -619,7 +627,7 @@ EOF
 if [ "$_mode" = "apply" ]; then
   (
     set -x; cd "$(mktemp -d)" &&
-    curl -fsSL -o ./cilium.tar.gz https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz &&
+    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./cilium.tar.gz https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz &&
     tar -xzf ./cilium.tar.gz &&
     sudo mv ./cilium /usr/local/bin/cilium
   )
@@ -654,15 +662,15 @@ if [ "$_mode" = "apply" ]; then
     radius_checksum_file="${radius_installer_dir}/radius-installer.sha256"
     mkdir -p "$radius_installer_dir"
     radius_installer_url="https://github.com/radius-project/radius/releases/download/${radius_version}/install.sh"
-    radius_actual_sha=$(curl -fsSL "$radius_installer_url" | sha256sum | awk '{print $1}')
+    radius_actual_sha=$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$radius_installer_url" | sha256sum | awk '{print $1}')
     if [ -z "$radius_actual_sha" ]; then
       echo "ERROR: failed to fetch Radius installer — skipping" >&2
     elif [ ! -f "$radius_checksum_file" ]; then
       echo "$radius_actual_sha  install.sh" > "$radius_checksum_file"
       echo "[radius] Pinned installer checksum: $radius_actual_sha (saved to $radius_checksum_file)"
-      curl -fsSL "$radius_installer_url" | bash
+      curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$radius_installer_url" | bash
     elif sha256sum -c --status "$radius_checksum_file" <(echo "$radius_actual_sha  install.sh"); then
-      curl -fsSL "$radius_installer_url" | bash
+      curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$radius_installer_url" | bash
     else
       echo "ERROR: Radius installer checksum MISMATCH — refusing to run. Review $radius_checksum_file" >&2
     fi
@@ -756,7 +764,7 @@ echo "steampipe"
 # Install steampipe
 # https://steampipe.io/downloads
 if [ "$_mode" = "apply" ]; then
-  sudo /bin/sh -c "$(curl -fsSL https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
+  sudo /bin/sh -c "$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
   steampipe plugin install steampipe 2>/dev/null || true
 else
   echo "[DRY RUN] Would install steampipe (+ steampipe plugin)"

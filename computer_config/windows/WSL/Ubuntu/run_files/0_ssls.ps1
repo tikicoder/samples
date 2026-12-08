@@ -36,6 +36,14 @@ if (-not $Apply.IsPresent) {
 
     if (Test-Path "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\tiki_auto_cert_update.sh"){Remove-Item -Path "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\tiki_auto_cert_update.sh"}
     Copy-item -Path $(Join-Path -Path $general_defaults.root_path -ChildPath "general\wsl\scripts\auto_cert_update.sh") -Destination "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\tiki_auto_cert_update.sh"
+    # When -Yes is passed, bake auto-approve into the deployed copy so the
+    # cert-trust prompt never fires even across the wsl.exe boundary.
+    if ($Yes.IsPresent) {
+        $certScript = "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\tiki_auto_cert_update.sh"
+        $content = [System.IO.File]::ReadAllText($certScript) -replace "`r`n","`n"
+        $content = $content -replace 'TRUST_CERTS_AUTO:-auto', 'TRUST_CERTS_AUTO:-yes'
+        [System.IO.File]::WriteAllText($certScript, $content, [System.Text.UTF8Encoding]::new($false))
+    }
     wsl -d $($general_defaults.main_distro) sudo mv "$($general_defaults.tmp_directory)/tiki_auto_cert_update.sh" /usr/bin/tiki_auto_cert_update.sh
     wsl -d $($general_defaults.main_distro) sudo chown "root:root" /usr/bin/tiki_auto_cert_update.sh
     wsl -d $($general_defaults.main_distro) sudo chmod 755 /usr/bin/tiki_auto_cert_update.sh

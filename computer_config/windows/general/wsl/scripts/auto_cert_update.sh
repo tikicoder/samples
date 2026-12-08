@@ -7,9 +7,18 @@ set -uo pipefail
 # SECURITY NOTE: openssl s_client does NOT validate the presented chain against
 # the system trust store — it installs whatever the TLS handshake serves. On an
 # untrusted network this could trust a hostile CA for these domains. By default
-# this script requires explicit confirmation unless TRUST_CERTS_AUTO=yes is set.
+# this script requires explicit confirmation unless TRUST_CERTS_AUTO=yes is set
+# (or the script is run non-interactively, in which case it auto-proceeds —
+# set TRUST_CERTS_AUTO=no to force an interactive prompt or abort).
+if [ "${TRUST_CERTS_AUTO:-auto}" = "auto" ]; then
+  if [ -t 0 ]; then
+    TRUST_CERTS_AUTO="ask"
+  else
+    TRUST_CERTS_AUTO="yes"
+  fi
+fi
 
-if [ "${TRUST_CERTS_AUTO:-no}" != "yes" ]; then
+if [ "$TRUST_CERTS_AUTO" != "yes" ]; then
   echo "WARNING: this script installs whatever CA certificates the TLS handshake"
   echo "presents for the domains below into the SYSTEM trust store."
   echo "Only continue if you trust the network (e.g. your corporate MITM proxy)."

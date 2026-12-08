@@ -1,6 +1,12 @@
 param(
     [switch]$Apply,
-    [switch]$Help
+    [switch]$Help,
+
+    [Parameter(HelpMessage = "Auto-approve interactive prompts (cert trust, etc.) without asking.")]
+    [switch]$Yes,
+
+    [Parameter(HelpMessage = "Sudo password for the FIRST run only (before passwordless sudo is enabled). Prefer prompting; this is for fully unattended runs.")]
+    [securestring]$SudoPassword
 )
 
 # Default is dry-run unless -Apply is specified.
@@ -17,17 +23,24 @@ DESCRIPTION
 
 PARAMETERS
     -Apply          Actually make changes instead of showing what would happen.
+    -Yes            Auto-approve interactive prompts (cert trust confirmation).
+                    Implies non-interactive operation.
+    -SudoPassword   SecureString sudo password for the FIRST run only, before
+                    passwordless sudo is enabled. For fully unattended runs;
+                    normally you just let sudo prompt once.
     -Help           Show this help message and exit.
 
 EXAMPLES
     .\main_init.ps1                        # dry-run (default)
     .\main_init.ps1 -Apply                 # execute all changes
+    .\main_init.ps1 -Apply -Yes             # unattended (auto-approve prompts)
+    .\main_init.ps1 -Apply -Yes -SudoPassword (ConvertTo-SecureString 'pw' -AsPlainText -Force)
     .\main_init.ps1 -Help                  # show this help
 
 DRY-RUN / APPLY
     Without -Apply the script prints "[DRY RUN] Would: ..." for every
     actionable command without modifying anything.  Pass -Apply to apply
-    the changes.
+    the changes.  Add -Yes for 100% unattended runs (no prompts at all).
 "@
     exit 0
 }
@@ -150,9 +163,36 @@ try {
 # Get user info from the main distro
 $local_user = $(wsl -d $distroName -e whoami)
 
+# --- Optional: prime passwordless sudo for the FIRST run using -SudoPassword ---
+# Only needed for fully unattended runs; normally the first sudo prompt is
+# interactive and then disable_sudo_pass.sh (run inside base_init.sh) makes
+# subsequent sudo calls passwordless. The password is passed via stdin (never
+# on the command line / process list) and wiped from memory afterwards.
+if ($Apply.IsPresent -and $null -ne $SudoPassword) {
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SudoPassword))
+    try {
+        # sudo -S reads the password from stdin; -p '' suppresses the prompt text.
+        ($plain + "`n") | wsl -d $distroName bash -c "sudo -S -p '' true" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "-SudoPassword was rejected by sudo — falling back to interactive prompts."
+        } else {
+            Write-Host "[SUDO] Passwordless sudo primed for this run." -ForegroundColor Green
+        }
+    } finally {
+        $plain = $null
+        [GC]::Collect()
+    }
+}
+
 # Run base init script (idempotent — each step inside checks for existing state)
 # Always run it in both dry-run and apply mode so scripts can validate setup logic.
 $dryRunArg = if ($Apply.IsPresent) { "--apply" } else { "--dry-run" }
+# Propagate unattended mode to the bash layer (cert-trust prompt auto-approves).
+# NOTE: env vars set here do NOT cross the wsl.exe boundary — instead the
+# mode is baked into the deployed script copies by 0_ssls.ps1 (which runs
+# first) via TRUST_CERTS_AUTO. This line is kept as a harmless no-op marker.
+if ($Yes.IsPresent) { $env:TRUST_CERTS_AUTO = "yes" } else { $env:TRUST_CERTS_AUTO = "auto" }
 wsl -d $distroName bash "$($general_defaults.tmp_directory)/base_init.sh" "$dryRunArg" "$($general_defaults.tmp_directory)"
 
 # --- Deploy /etc/wsl.conf (idempotent with key-level merge using shared helper) ---
