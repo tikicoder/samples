@@ -64,6 +64,11 @@ if (-not $Apply.IsPresent) {
     # .deb fragments that cause "Hash Sum mismatch" on the next upgrade.
     wsl -d $general_defaults.main_distro sudo rm -rf /var/cache/apt/archives/partial
 
+    # Install the apt hardening drop-in BEFORE the first apt update/upgrade of
+    # the run: bounded retries + cache-bypass makes stale-index "Hash Sum
+    # mismatch" self-healing (idempotent — safe to re-write).
+    wsl -d $general_defaults.main_distro sudo bash -c 'if [ ! -f /etc/apt/apt.conf.d/99tikicoder ]; then printf "Acquire::Retries \"5\";\nAcquire::http::No-Cache \"true\";\nAcquire::https::No-Cache \"true\";\n" > /etc/apt/apt.conf.d/99tikicoder; fi'
+
     wsl -d $general_defaults.main_distro sudo apt update
     # --fix-missing lets apt skip a single still-bad package instead of aborting
     # the whole upgrade, so a transient mirror hiccup doesn't block the rest.

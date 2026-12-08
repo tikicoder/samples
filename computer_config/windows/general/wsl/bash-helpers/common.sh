@@ -25,25 +25,51 @@ if [ -z "${_common_dr_defined:-}" ]; then
 fi
 
 # Resolve a GitHub release tag. "latest" is resolved via the GitHub API with
-# bounded retries; fails hard (non-zero) if unresolvable so callers never
-# proceed with a "null"/empty version.
+# bounded retries; falls back to the redirect-based /releases/latest URL
+# (not rate-limited the same way) when the API is blocked or rate-limited.
+# Fails hard (non-zero) only if BOTH methods fail, so callers never proceed
+# with a "null"/empty version.
+_github_latest_tag_via_api() {
+    local owner="$1" repo="$2"
+    local body
+    body=$(curl --retry 3 --max-time 60 -fsSL \
+        "https://api.github.com/repos/${owner}/${repo}/releases/latest" 2>/dev/null) || return 0
+    [ -z "$body" ] && return 0
+    if command -v jq &>/dev/null; then
+        echo "$body" | jq -r '.tag_name // empty' 2>/dev/null || true
+    else
+        # jq-free fallback: extract tag_name with sed (avoids a hard jq dep)
+        echo "$body" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1
+    fi
+}
+
+_github_latest_tag_via_redirect() {
+    # The /releases/latest HTML page redirects to the tag URL; Location header
+    # contains the tag. Works when api.github.com is rate-limited/blocked.
+    local owner="$1" repo="$2"
+    curl --retry 3 --max-time 60 -fsSL -o /dev/null -w '%{url_effective}' \
+        "https://github.com/${owner}/${repo}/releases/latest" 2>/dev/null \
+        | sed -E 's#.*/tag/([^/]+)/?.*#\1#' || true
+}
+
 resolve_github_version() {
     local owner="$1" repo="$2" version="${3:-latest}"
     if [ "$version" != "latest" ]; then
         echo "$version"
         return 0
     fi
-    local attempt=0 max_attempts=5 resolved=""
+    local attempt=0 max_attempts=3 resolved=""
     while [ $attempt -lt $max_attempts ]; do
-        resolved=$(curl --retry 3 --max-time 60 -fsSL \
-            "https://api.github.com/repos/${owner}/${repo}/releases/latest" 2>/dev/null \
-            | jq -r '.tag_name // empty' 2>/dev/null || true)
+        resolved=$(_github_latest_tag_via_api "$owner" "$repo")
+        if [ -z "$resolved" ] || [ "$resolved" = "null" ]; then
+            resolved=$(_github_latest_tag_via_redirect "$owner" "$repo")
+        fi
         if [ -n "$resolved" ] && [ "$resolved" != "null" ]; then
             echo "$resolved"
             return 0
         fi
         attempt=$((attempt + 1))
-        echo "WARNING: GitHub API lookup for ${owner}/${repo} failed (attempt ${attempt}/${max_attempts}); retrying in 5s..." >&2
+        echo "WARNING: GitHub release lookup for ${owner}/${repo} failed (attempt ${attempt}/${max_attempts}); retrying in 5s..." >&2
         sleep 5
     done
     echo "ERROR: could not resolve latest release for ${owner}/${repo}" >&2
