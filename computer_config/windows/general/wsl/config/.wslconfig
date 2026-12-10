@@ -15,7 +15,6 @@ memory=18GB
 swap=8GB
 processors=-1
 vmIdleTimeout=3600000
-localhostForwarding=true
 nestedVirtualization=true
 guiApplications=true
 networkingMode=mirrored

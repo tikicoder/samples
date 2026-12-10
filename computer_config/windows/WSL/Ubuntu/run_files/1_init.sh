@@ -46,6 +46,10 @@ Acquire::Retries "5";
 Acquire::http::No-Cache "true";
 Acquire::https::No-Cache "true";
 EOF
+  # Optional: if "Hash Sum mismatch" persists on specific large packages (a
+  # TLS-inspecting proxy corrupting downloads), point apt at a nearby mirror:
+  #   sudo sed -i 's|http://archive.ubuntu.com/ubuntu|http://<your-mirror>/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
+  #   sudo apt update
 fi
 sudo apt update
 
@@ -320,18 +324,30 @@ if [ "$_mode" = "apply" ]; then
   if grep -rqs "download.docker.com" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
     echo "[docker] apt repo already configured — skipping repo setup"
   else
-    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://download.docker.com/linux/ubuntu/gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+    _docker_key=$(mktemp)
+    if curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://download.docker.com/linux/ubuntu/gpg -o "$_docker_key" && [ -s "$_docker_key" ]; then
+      sudo gpg --yes --batch --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg < "$_docker_key"
+    else
+      echo "WARNING: could not fetch Docker signing key — repo may be rejected by apt" >&2
+    fi
+    rm -f "$_docker_key"
     echo \
       "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu \
       $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
   fi
 
-  # Install Docker engine — full package including containerd + compose plugin
-  if ! apt-get update -y 2>/dev/null; then
+  # Install Docker engine — full package including containerd + compose plugin.
+  # Detect "repo not available for this release" by the ACTUAL apt error
+  # (404 / "does not have a Release file"), NOT by apt's exit code — apt
+  # returns non-zero for ANY fetch failure (including transient hash-sum
+  # mismatches), which previously caused a healthy repo to be misdiagnosed
+  # and docker-ce to be replaced by the older distro docker.io.
+  _docker_update_out=$(sudo apt update 2>&1)
+  if echo "$_docker_update_out" | grep -qE '404|does not have a Release file|No release file'; then
     echo "Docker repo not yet available for this Ubuntu release — falling back to distro packages"
     dr sudo apt install -y docker.io docker-compose-plugin
   else
-    dr sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+    dr sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
   fi
 else
   echo "[DRY RUN] Would add Docker apt repo (gpg keyring + sources.list.d/docker.list) and install docker-ce"
@@ -481,8 +497,18 @@ if [ ! -d "/etc/apt/keyrings" ]; then
   dr sudo mkdir -p -m 755 /etc/apt/keyrings
 fi
 if [ "$_mode" = "apply" ]; then
-  sTBL=$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://dl.k8s.io/release/stable.txt | sed -E "s#^v[0-9]+\.([0-9]+)\..*#v\1#")
-  curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://pkgs.k8s.io/core:/stable:${sTBL}/deb/Release.key" | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+  sTBL=$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://dl.k8s.io/release/stable.txt | sed -E "s#^(v[0-9]+\.[0-9]+)\..*#\1#")
+  # -o with --yes overwrites without the interactive "Overwrite? (y/N)" prompt
+  # that hangs unattended runs.
+  # Fetch to a temp file and verify non-empty before dearmoring — a failed
+  # fetch previously left a 0-byte keyring that made apt reject the repo.
+  _k8s_key=$(mktemp)
+  if curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://pkgs.k8s.io/core:/stable:${sTBL}/deb/Release.key" -o "$_k8s_key" && [ -s "$_k8s_key" ]; then
+    sudo gpg --yes --batch --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg < "$_k8s_key"
+  else
+    echo "WARNING: could not fetch k8s repo signing key — repo may be rejected by apt" >&2
+  fi
+  rm -f "$_k8s_key"
   echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
 fi
 dr sudo apt-get update
@@ -493,7 +519,8 @@ dr sudo apt install -y kubectl
 if [ "$_mode" = "apply" ]; then
   (
     set -x; cd "$(mktemp -d)" &&
-    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kind "https://dl.k8s.io/kind/releases/latest/download/kind-linux-$(uname -m)" &&
+    kind_arch=$(uname -m | sed -e "s/x86_64/amd64/" -e "s/aarch64/arm64/") &&
+    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kind "https://github.com/kubernetes-sigs/kind/releases/latest/download/kind-linux-${kind_arch}" &&
     chmod +x ./kind &&
     sudo mv ./kind /usr/local/bin/kind
   )
@@ -614,7 +641,7 @@ EOF
     dr kind create cluster \
       --name default \
       --config "$kind_config_path" \
-      --wait 120
+      --wait 120s
   else
     echo "[kind] Default cluster already exists — skipping creation"
   fi
@@ -663,6 +690,12 @@ if [ "$_mode" = "apply" ]; then
     mkdir -p "$radius_installer_dir"
     radius_installer_url="https://github.com/radius-project/radius/releases/download/${radius_version}/install.sh"
     radius_actual_sha=$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$radius_installer_url" | sha256sum | awk '{print $1}')
+    # e3b0c442... is the SHA-256 of the EMPTY string — a failed fetch must
+    # never be pinned as the trusted checksum.
+    if [ "$radius_actual_sha" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ]; then
+      echo "ERROR: Radius installer fetch returned empty body — skipping Radius install" >&2
+      radius_actual_sha=""
+    fi
     if [ -z "$radius_actual_sha" ]; then
       echo "ERROR: failed to fetch Radius installer — skipping" >&2
     elif [ ! -f "$radius_checksum_file" ]; then
@@ -807,7 +840,19 @@ dr sudo apt update
 echo "dotNet 8 (current LTS)"
 # .NET 6 expired Dec 2024 — no patches
 # .NET 7 expired May 2025 — no patches
-dr sudo apt install -y dotnet-sdk-8.0 aspnetcore-runtime-8.0 dotnet-runtime-8.0
+'# Prefer .NET 8; if the distro no longer ships it (moved to a newer SDK),
+# fall back to whatever dotnet-sdk-* the configured repos offer (latest).
+if apt-cache show dotnet-sdk-8.0 &>/dev/null; then
+  dr sudo apt install -y dotnet-sdk-8.0 aspnetcore-runtime-8.0 dotnet-runtime-8.0
+else
+  echo "[dotnet] dotnet-sdk-8.0 not in configured repos — installing latest available dotnet-sdk-*"
+  _sdk=$(apt-cache search --names-only "^dotnet-sdk-" 2>/dev/null | grep -oE "dotnet-sdk-[0-9]+" | sort -V | tail -1)
+  if [ -n "$_sdk" ]; then
+    dr sudo apt install -y "$_sdk"
+  else
+    echo "[dotnet] no dotnet-sdk-* package found in configured repos — skipping" >&2
+  fi
+fi'
 
 # Installing ClojureCLR as a dotnet tool
 if [ "$_mode" = "apply" ]; then

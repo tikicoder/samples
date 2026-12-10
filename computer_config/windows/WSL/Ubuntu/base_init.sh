@@ -100,6 +100,10 @@ Acquire::Retries "5";
 Acquire::http::No-Cache "true";
 Acquire::https::No-Cache "true";
 EOF
+  # Optional: if "Hash Sum mismatch" persists on specific large packages (a
+  # TLS-inspecting proxy corrupting downloads), point apt at a nearby mirror:
+  #   sudo sed -i 's|http://archive.ubuntu.com/ubuntu|http://<your-mirror>/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
+  #   sudo apt update
 fi
 sudo apt update
 

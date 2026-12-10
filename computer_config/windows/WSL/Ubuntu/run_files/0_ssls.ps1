@@ -1,4 +1,4 @@
-param([switch]$Apply)
+﻿param([switch]$Apply, [switch]$Zscaler)
 
 # ============================================================
 # 0_ssls.ps1 — SSL certificates, cert refresh, apt update
@@ -63,7 +63,13 @@ if (-not $Apply.IsPresent) {
 
     Copy-Missing-Certs -DestinationTempFolderInDistro "$($general_defaults.tmp_directory)/missing_certs" -Distro Ubuntu -DestinationSSLFolderInDistro "/usr/local/share/ca-certificates/"
 
-    wsl -d $($general_defaults.main_distro) sudo /usr/bin/tiki_auto_cert_update.sh
+    # Zscaler CA harvesting is opt-in: main_init.ps1 -Zscaler sets this env var,
+    # which propagates through wsl.exe into the deployed script copy.
+    if ($Zscaler) {
+        wsl -d $($general_defaults.main_distro) bash -c "ZSCALER_SETUP=yes /usr/bin/tiki_auto_cert_update.sh"
+    } else {
+        wsl -d $($general_defaults.main_distro) sudo /usr/bin/tiki_auto_cert_update.sh
+    }
 
     wsl --terminate $($general_defaults.main_distro)
     Wait-Distro-Start -Distro $general_defaults.main_distro

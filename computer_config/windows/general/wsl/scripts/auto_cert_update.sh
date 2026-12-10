@@ -41,7 +41,12 @@ function find_ssl_ca(){
 }
 
 find_ssl_ca "dl.k8s.io" "dl_k8s_io"
-find_ssl_ca "ip.zscaler.com" "ip_zscaler_com"
+# Zscaler (or any corporate TLS-inspecting proxy) CA harvesting is OPTIONAL:
+# only runs with ZSCALER_SETUP=yes (set by main_init.ps1 -Zscaler). Without
+# it, the script trusts only the public endpoints below.
+if [ "${ZSCALER_SETUP:-no}" = "yes" ]; then
+  find_ssl_ca "ip.zscaler.com" "ip_zscaler_com"
+fi
 find_ssl_ca "api.nuget.org" "api_nuget_org"
 find_ssl_ca "update.code.visualstudio.com" "update_code_visualstudio_com"
 find_ssl_ca "google.com" "google_com"
@@ -73,7 +78,13 @@ if [ -d "${missingcerts_user}" ]; then
   done
 fi
 
+# Dedup by fingerprint: the same CA is often presented by multiple endpoints
+# (e.g. a Zscaler root appears for nuget, vscode AND zscaler domains), and
+# s_client can serve duplicate chain entries. Track seen fingerprints so each
+# CA is installed exactly once.
 shopt -s nullglob
+declare -A seen_fp
+installed_count=0
 for f in ${missingcerts_tmp}/*; do
   echo "Processing $f ..."
 
@@ -83,13 +94,23 @@ for f in ${missingcerts_tmp}/*; do
   fi
 
   openssl x509 -in "$f" -out "$f.pem" -outform PEM
-  fingerprint=$(openssl x509 -in "$f.pem" -noout -fingerprint 2>/dev/null | awk -F'=' '{print $2}' | tr -d ':' | sed -e 's/:/_/g')
+  fingerprint=$(openssl x509 -in "$f.pem" -noout -fingerprint 2>/dev/null | awk -F'=' '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
+  if [ -n "${seen_fp[$fingerprint]:-}" ]; then
+    echo "  duplicate CA (fingerprint ${fingerprint:0:16}...) — skipping"
+    rm -f "$f" "$f.pem"
+    continue
+  fi
+  seen_fp[$fingerprint]=1
+  installed_count=$((installed_count + 1))
   echo "$f is CA"
   echo "     $fingerprint"
+  # Canonical name: fingerprint only. The old "<fp>-<endpoint>" scheme let the
+  # same CA accumulate under multiple names across runs/endpoints.
   sudo mv -f "$f.pem" "$pem_path/$fingerprint.pem"
-  sudo mv -f "$f" "$pem_path/$fingerprint-$(basename "$f")"
+  sudo rm -f "$f"
 done
 shopt -u nullglob
+echo "Installed $installed_count unique CA certificate(s)."
 
 sudo chown -R root:root "$pem_path"
 sudo chmod -R 755 "$pem_path"
@@ -101,6 +122,12 @@ else
 fi
 popd >/dev/null
 sudo rm -Rf /tmp/missing_certs
+
+# Summary: report the custom CAs now in the trust store (fingerprint + count).
+if [ "$os_type" = "ubuntu" ]; then
+  custom_count=$(ls /usr/local/share/ca-certificates/*.pem 2>/dev/null | wc -l)
+  echo "Trust store now has $custom_count custom CA file(s) in /usr/local/share/ca-certificates."
+fi
 
 # Make python requests/certifi aware of the newly trusted CAs.
 adding_ca_path="${pem_path}/*.pem"

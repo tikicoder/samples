@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Apply,
     [switch]$Help,
 
@@ -6,7 +6,10 @@ param(
     [switch]$Yes,
 
     [Parameter(HelpMessage = "Sudo password for the FIRST run only (before passwordless sudo is enabled). Prefer prompting; this is for fully unattended runs.")]
-    [securestring]$SudoPassword
+    [securestring]$SudoPassword,
+
+    [Parameter(HelpMessage = "Include Zscaler (corporate TLS-inspecting proxy) CA harvesting in the cert setup.")]
+    [switch]$Zscaler
 )
 
 # Default is dry-run unless -Apply is specified.
@@ -25,6 +28,9 @@ PARAMETERS
     -Apply          Actually make changes instead of showing what would happen.
     -Yes            Auto-approve interactive prompts (cert trust confirmation).
                     Implies non-interactive operation.
+    -Zscaler        Include Zscaler (corporate TLS-inspecting proxy) CA
+                    harvesting in the cert setup. Without it, only public
+                    endpoint CAs are harvested.
     -SudoPassword   SecureString sudo password for the FIRST run only, before
                     passwordless sudo is enabled. For fully unattended runs;
                     normally you just let sudo prompt once.
@@ -34,6 +40,7 @@ EXAMPLES
     .\main_init.ps1                        # dry-run (default)
     .\main_init.ps1 -Apply                 # execute all changes
     .\main_init.ps1 -Apply -Yes             # unattended (auto-approve prompts)
+    .\main_init.ps1 -Apply -Zscaler         # include Zscaler CA trust
     .\main_init.ps1 -Apply -Yes -SudoPassword (ConvertTo-SecureString 'pw' -AsPlainText -Force)
     .\main_init.ps1 -Help                  # show this help
 
@@ -286,7 +293,11 @@ foreach ($file in $files_copy){
   $global:LASTEXITCODE = 0
   try {
     if ($Apply.IsPresent) {
-      & $file.FullName -Apply
+      if ($Zscaler -and $file.BaseName -eq '0_ssls') {
+        & $file.FullName -Apply -Zscaler
+      } else {
+        & $file.FullName -Apply
+      }
     } else {
       & $file.FullName
     }

@@ -35,6 +35,18 @@ if [ -z "$general_tmp_dir" ]; then
   exit 1
 fi
 
+# Source shared helpers (resolve_github_version / download_release_github).
+# Resolve robustly: the script may run from its source location OR from a
+# copied temp dir.
+_sh_common=""
+for _cand in \
+    "$(dirname "$(realpath "$0")")/../../../general/wsl/bash-helpers/common.sh" \
+    "$(dirname "$(realpath "$0")")/../../general/wsl/bash-helpers/common.sh" \
+    "/home/$(whoami)/projects/git/tikicoder/samples/samples/computer_config/windows/general/wsl/bash-helpers/common.sh"; do
+  if [ -f "$_cand" ]; then _sh_common="$_cand"; break; fi
+done
+if [ -n "$_sh_common" ]; then . "$_sh_common"; fi
+
 # --- apt hardening (modern stance) ---
 export DEBIAN_FRONTEND=noninteractive
 sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
@@ -106,22 +118,12 @@ rm -Rf edge
 
 popd
 
-echo "k8s lens"
-# K8s Lens
-# k8s_lens_version="2022.12.121519-latest"
-# mkdir /tmp/k8s_lens
-# pushd /tmp/k8s_lens
-# wget "https://downloads.k8slens.dev/ide/Lens-${k8s_lens_version}.amd64.deb" -O k8s.lens.amd64.deb
-# dr sudo apt install -y ./k8s.lens.amd64.deb
-# popd
-# rm -Rf /tmp/k8s_lens
-if [ "$_mode" = "apply" ]; then
-  curl -fsSL https://downloads.k8slens.dev/keys/gpg | gpg --dearmor | sudo tee /usr/share/keyrings/lens-archive-keyring.gpg > /dev/null
-  echo "deb [arch=amd64 signed-by=/usr/share/keyrings/lens-archive-keyring.gpg] https://downloads.k8slens.dev/apt/debian stable main" | sudo tee /etc/apt/sources.list.d/lens.list > /dev/null
-fi
-dr sudo apt update
-dr sudo apt install lens
-
+# NOTE: the commercial "lens" apt repo (k8slens.dev, Mirantis) is intentionally
+# NOT configured — Lens went paid/enterprise after the Mirantis acquisition and
+# the open-source Lens repo has been stale since Feb 2025. Freelens (below) is
+# the actively maintained, fully free community fork and is the default here.
+# If you ever want the old Lens back: sudo apt install lens after adding the
+# k8slens.dev repo manually.
 echo "freelens"
 # Freelens is a free and open-source user interface designed for managing Kubernetes clusters
 # https://github.com/freelensapp/freelens
