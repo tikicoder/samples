@@ -1,0 +1,29 @@
+# User override template for the default kind cluster — same override pattern as wsl.conf.
+# Install as ~/.local/config/kind-config-user.yaml, then adjust; the setup scripts
+# (run_files/1_init.sh) prefer the user file over the repo template automatically.
+#
+# Any field left out falls back to the repo template
+# (windows/general/wsl/config/kind-config.yaml).
+apiVersion: kind.x-k8s.io/v1alpha4
+kind: Cluster
+name: default
+# networking:
+#   apiServerAddress: "0.0.0.0"
+#   # kind resource defaults (CPU/RAM per node) are injected at cluster-create
+#   # time from the Windows host detection in main_init.ps1 / defaults.json:
+#   #   kindConfigResourceDefaults: true
+nodes:
+- role: control-plane
+  # extraPortMappings:
+  # - containerPort: 80
+  #   hostPort: 80
+  #   protocol: TCP
+  # - containerPort: 443
+  #   hostPort: 443
+  #   protocol: TCP
+  # kubeadmConfigPatches:
+  # - |
+  #   kind: InitConfiguration
+  #   nodeRegistration:
+  #     kubeletExtraArgs:
+  #       node-labels: "ingress-ready=true"
