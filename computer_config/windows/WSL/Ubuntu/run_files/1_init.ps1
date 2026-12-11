@@ -1,4 +1,10 @@
-﻿param([switch]$Apply)
+﻿param(
+    [switch]$Apply,
+
+    [Parameter(HelpMessage = "kind cluster upgrade mode: 'clean' deletes the existing 'default' cluster and recreates it (destroys all pods/volumes/images inside); 'persistent' (default) leaves a running cluster as-is.")]
+    [ValidateSet("clean", "persistent")]
+    [string]$UpgradeKind = "persistent"
+)
 
 $scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
 
@@ -27,5 +33,6 @@ Copy-item -Force -Path $(Join-Path -Path $scriptPath_init -ChildPath "..\..\..\g
 
 
 $modeArg = if ($Apply.IsPresent) { "--apply" } else { "--dry-run" }
-wsl -d $general_defaults.main_distro bash "'$($general_defaults.tmp_directory)/$($app_name).sh'" "$modeArg" "'$($general_defaults.tmp_directory)'"
+$kindUpgradeArg = "--upgrade-kind-$UpgradeKind"
+wsl -d $general_defaults.main_distro bash "'$($general_defaults.tmp_directory)/$($app_name).sh'" "$modeArg" "$kindUpgradeArg" "'$($general_defaults.tmp_directory)'"
 wsl -d $general_defaults.main_distro rm "$($general_defaults.tmp_directory)/$($app_name).sh"

@@ -159,7 +159,7 @@ else
     fi
 fi
 
-dr python3 -m pip install certifi
+dr python3 -m pip install certifi pyyaml
 
 if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then
     dr mv "${general_tmp_dir}/disable_sudo_pass.sh" "${HOME}/.local/bin/disable_sudo_pass"

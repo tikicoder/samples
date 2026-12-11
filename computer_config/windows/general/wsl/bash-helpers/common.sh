@@ -83,6 +83,10 @@ download_release_github() {
     local owner="$1" repo="$2" filename="$3" version="${4:-latest}" checksum_file="${5:-}"
     version=$(resolve_github_version "$owner" "$repo" "$version") || return 1
 
+    # Record the resolved version next to the download so callers can compare
+    # against an installed binary and skip re-install when already current.
+    printf '%s\n' "$version" > "/tmp/github-release/${repo}.resolved_version"
+
     local url="https://github.com/${owner}/${repo}/releases/download/${version}/${filename}"
     local dest_dir="/tmp/github-release/${repo}"
 
@@ -132,3 +136,21 @@ if ! command -v realpath &>/dev/null; then
         cd "$ourpwd" || return 1
     }
 fi
+# Compare an installed binary's version against the latest GitHub release and
+# decide whether an update is needed. Prints "update" when the resolved latest
+# version differs from what is installed, "current" when it matches, or
+# "unknown" when the installed version cannot be determined.
+# Usage: github_version_status <installed-command> <version-flag> <repo>
+github_version_status() {
+    local cmd="$1" flag="${2:--version}" repo="$3"
+    local installed latest
+    installed=$("$cmd" "$flag" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    latest=$(cat "/tmp/github-release/${repo}.resolved_version" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    if [ -z "$installed" ] || [ -z "$latest" ]; then
+        echo "unknown"
+    elif [ "$installed" = "$latest" ]; then
+        echo "current"
+    else
+        echo "update"
+    fi
+}

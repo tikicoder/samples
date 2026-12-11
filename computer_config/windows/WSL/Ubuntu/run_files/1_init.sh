@@ -2,16 +2,24 @@
 
 # ============================================================
 # Dry-run support: default is safe (no changes)
-# Usage: bash 1_init.sh [--dry-run | --apply] <tmp_directory>
+# Usage: bash 1_init.sh [--dry-run | --apply] [--upgrade-kind-clean | --upgrade-kind-persistent] <tmp_directory>
 #   --dry-run  : show intent, no actual changes (default)
 #   --apply    : execute all commands
+#   --upgrade-kind-clean       : delete the existing 'default' kind cluster and
+#                                recreate it from the resolved config (destroys
+#                                all pods/volumes/images inside it)
+#   --upgrade-kind-persistent  : leave an existing cluster as-is (default) —
+#                                only create it if missing
 # ============================================================
 
 _mode="dry-run"
+_kind_upgrade="persistent"
 for _arg in "$@"; do
     case "$_arg" in
         --dry-run) _mode="dry-run" ;;
         --apply)   _mode="apply" ;;
+        --upgrade-kind-clean)      _kind_upgrade="clean" ;;
+        --upgrade-kind-persistent) _kind_upgrade="persistent" ;;
     esac
 done
 
@@ -52,6 +60,9 @@ EOF
   #   sudo apt update
 fi
 sudo apt update
+# Upgrade everything once up front so subsequent per-package installs are
+# no-ops ("already the newest version") instead of re-resolving the world.
+sudo apt upgrade -y
 
 # Helper: print what would happen in dry-run, or execute the command
 # Dry-run helper. In dry-run mode this ONLY prints to the terminal (via a
@@ -64,6 +75,27 @@ if [ "$_mode" = "dry-run" ]; then
 else
     dr() { "$@"; }
 fi
+
+# Helper: install only the apt packages that are NOT already present.
+# Avoids re-running apt resolution for everything on subsequent runs.
+# Usage: apt_install_missing <pkg> [<pkg> ...]
+apt_install_missing() {
+    local missing=()
+    local pkg
+    for pkg in "$@"; do
+        # dpkg -s works for any installed package; fall back to apt-cache for
+        # virtual/alternative names (e.g. default-mta -> postfix).
+        if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+            missing+=("$pkg")
+        fi
+    done
+    if [ ${#missing[@]} -eq 0 ]; then
+        echo "[apt] all requested packages already installed — skipping"
+        return 0
+    fi
+    echo "[apt] installing missing packages: ${missing[*]}"
+    dr sudo apt install -y "${missing[@]}"
+}
 
 if [ "$_mode" = "dry-run" ]; then
     echo "[DRY RUN] 1_init.sh: no changes will be written."
@@ -122,12 +154,10 @@ mkdir -p $tmp_directory
 pushd $tmp_directory
 dr sudo mkdir -p "$apt_keyrings"
 
-dr sudo apt upgrade -y
-
 touch "${HOME}/.gtk-bookmarks"
 chmod 644 "${HOME}/.gtk-bookmarks"
 # Base Packages Install — consolidated into one resolution pass
-dr sudo apt install -y make bash-completion git pylint golang-go
+apt_install_missing make bash-completion git pylint golang-go
 
 if [ "$(grep -ic "\"\$HOME/.local/bin\"" "${user_home}/.profile" 2>/dev/null | head -1 || true)" -lt 1 ]; then
   cat >> "${user_home}/.profile" << EOF
@@ -222,7 +252,7 @@ if [ ! -z "$(command -v code)" ]; then
   dr code --install-extension ms-python.vscode-python-envs
 fi
 
-dr sudo apt install -y zip unzip
+apt_install_missing zip unzip
 
 echo "Insall MS packages"
 declare repo_version=$(if command -v lsb_release &> /dev/null; then lsb_release -r -s; else grep -oP '(?<=^VERSION_ID=).+' /etc/os-release | tr -d '"'; fi)
@@ -254,13 +284,13 @@ fi
 # apt install -y python3.9
 
 # genisoimage: helpful for converting AWS Linux 2 to Azure
-dr sudo apt install -y genisoimage
+apt_install_missing genisoimage
 
 # GraphViz: diagramming as code
-dr sudo apt install -y graphviz
+apt_install_missing graphviz
 
 # PowerShell (from the microsoft repo added above)
-dr sudo apt install -y powershell
+apt_install_missing powershell
 
 # look into asds
 # https://asdf-vm.com/
@@ -308,11 +338,7 @@ dr echo "" >> "${user_bash_file}"
 echo "Docker Setup"
 # Docker engine — install from official repo (no Docker Desktop)
 # https://docs.docker.com/engine/install/ubuntu/
-dr sudo apt install -y \
-  ca-certificates \
-  curl \
-  gnupg \
-  lsb-release
+apt_install_missing ca-certificates curl gnupg lsb-release
 
 # Docker repo setup — in dry-run, skip the curl|gpg and tee pipelines entirely:
 # piping dry-run placeholder text into gpg/dd/tee would create garbage files.
@@ -345,9 +371,9 @@ if [ "$_mode" = "apply" ]; then
   _docker_update_out=$(sudo apt update 2>&1)
   if echo "$_docker_update_out" | grep -qE '404|does not have a Release file|No release file'; then
     echo "Docker repo not yet available for this Ubuntu release — falling back to distro packages"
-    dr sudo apt install -y docker.io docker-compose-plugin
+    apt_install_missing docker.io docker-compose-plugin
   else
-    dr sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+    apt_install_missing docker-ce docker-ce-cli containerd.io docker-compose-plugin
   fi
 else
   echo "[DRY RUN] Would add Docker apt repo (gpg keyring + sources.list.d/docker.list) and install docker-ce"
@@ -361,26 +387,31 @@ fi
 echo "Docker setup complete. Run 'newgrp docker' or re-login for group changes."
 
 # jq
-dr sudo apt install -y jq
+apt_install_missing jq
 
 # yamllint
-dr sudo apt install -y yamllint
+apt_install_missing yamllint
 
 echo "yq"
 # mikefarah yaml (JQ but for yaml)
 # https://github.com/mikefarah/yq
 yq_binary="yq_linux_amd64"
 if download_release_github "mikefarah" "yq" "${yq_binary}" "latest"; then
-  if [ "$_mode" = "apply" ]; then
-    mv "/tmp/github-release/yq/${yq_binary}" "${user_home}/.local/bin/yq"
-    chmod +x "${user_home}/.local/bin/yq"
+  _yq_status=$(github_version_status "${user_home}/.local/bin/yq" "--version" "yq")
+  if [ "$_yq_status" = "current" ]; then
+    echo "[yq] already at latest — skipping install"
   else
-    echo "[DRY RUN] Would install yq to ${user_home}/.local/bin/yq"
+    if [ "$_mode" = "apply" ]; then
+      mv "/tmp/github-release/yq/${yq_binary}" "${user_home}/.local/bin/yq"
+      chmod +x "${user_home}/.local/bin/yq"
+    else
+      echo "[DRY RUN] Would install yq to ${user_home}/.local/bin/yq"
+    fi
   fi
 fi
 
 # 7zip
-dr sudo apt install -y 7zip
+apt_install_missing 7zip
 # https://www.7-zip.org/download.html
 # sevenZip_version="2301-linux-x64"
 # sevenZip_version_url="https://www.7-zip.org/a/7z${sevenZip_version}.tar.xz"
@@ -414,7 +445,7 @@ if [ "$_mode" = "apply" ]; then
   curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg status=none
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
 fi
-dr sudo apt install -y gh
+apt_install_missing gh
 
 echo "az cli"
 # Azure CLI
@@ -512,18 +543,23 @@ if [ "$_mode" = "apply" ]; then
   echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
 fi
 dr sudo apt-get update
-dr sudo apt install -y kubectl
+apt_install_missing kubectl
 
 # kind — run local Kubernetes clusters using Docker containers
 # Official install: https://kind.sigs.k8s.io/docs/user/quick-start/
 if [ "$_mode" = "apply" ]; then
-  (
-    set -x; cd "$(mktemp -d)" &&
-    kind_arch=$(uname -m | sed -e "s/x86_64/amd64/" -e "s/aarch64/arm64/") &&
-    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kind "https://github.com/kubernetes-sigs/kind/releases/latest/download/kind-linux-${kind_arch}" &&
-    chmod +x ./kind &&
-    sudo mv ./kind /usr/local/bin/kind
-  )
+  _kind_status=$(github_version_status /usr/local/bin/kind "--version" "kind")
+  if [ "$_kind_status" = "current" ]; then
+    echo "[kind] already at latest — skipping install"
+  else
+    (
+      set -x; cd "$(mktemp -d)" &&
+      kind_arch=$(uname -m | sed -e "s/x86_64/amd64/" -e "s/aarch64/arm64/") &&
+      curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kind "https://github.com/kubernetes-sigs/kind/releases/latest/download/kind-linux-${kind_arch}" &&
+      chmod +x ./kind &&
+      sudo mv ./kind /usr/local/bin/kind
+    )
+  fi
 else
   echo "[DRY RUN] Would install kind (latest)"
 fi
@@ -550,15 +586,20 @@ fi
 # krew for kubectl - Plugins Manager
 # https://krew.sigs.k8s.io/docs/user-guide/setup/install/
 if [ "$_mode" = "apply" ]; then
-(
-  set -x; cd "$(mktemp -d)" &&
-  OS="$(uname | tr '[:upper:]' '[:lower:]')" &&
-  ARCH="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/\(arm\)\(64\)\?.*/\1\2/' -e 's/aarch64$/arm64/')" &&
-  KREW="krew-${OS}_${ARCH}" &&
-  curl -fsSLO --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW}.tar.gz" &&
-  tar zxvf "${KREW}.tar.gz" &&
-  ./"${KREW}" install krew
-)
+  _krew_status=$(github_version_status "${HOME}/.krew/bin/krew" "--version" "krew")
+  if [ "$_krew_status" = "current" ]; then
+    echo "[krew] already at latest — skipping install"
+  else
+  (
+    set -x; cd "$(mktemp -d)" &&
+    OS="$(uname | tr '[:upper:]' '[:lower:]')" &&
+    ARCH="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/\(arm\)\(64\)\?.*/\1\2/' -e 's/aarch64$/arm64/')" &&
+    KREW="krew-${OS}_${ARCH}" &&
+    curl -fsSLO --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW}.tar.gz" &&
+    tar zxvf "${KREW}.tar.gz" &&
+    ./"${KREW}" install krew
+  )
+  fi
 else
   echo "[DRY RUN] Would install krew"
 fi
@@ -635,29 +676,126 @@ EOF
     fi
   fi
 
-  # Create default cluster if it doesn't already exist (idempotent)
-  if ! kind get clusters 2>/dev/null | grep -q "^default$"; then
+  # Create default cluster if it doesn't already exist (idempotent).
+  # --upgrade-kind-clean deletes the existing cluster first (destroys all
+  # pods/volumes/images inside it); default (--upgrade-kind-persistent) leaves
+  # a running cluster untouched.
+  _kind_exists=false
+  if kind get clusters 2>/dev/null | grep -q "^default$"; then
+    _kind_exists=true
+  fi
+
+  if $_kind_exists && [ "$_kind_upgrade" = "clean" ]; then
+    echo "[kind] --upgrade-kind-clean: deleting existing 'default' cluster (all pods/volumes/images inside it will be lost)..."
+    dr kind delete cluster --name default
+    _kind_exists=false
+  fi
+
+  if ! $_kind_exists; then
     echo "[kind] Creating default cluster (detected: CPU=$cpu_count, RAM=${mem_gb}GB)..."
     dr kind create cluster \
       --name default \
       --config "$kind_config_path" \
       --wait 120s
   else
-    echo "[kind] Default cluster already exists — skipping creation"
+    echo "[kind] Default cluster already exists — leaving as-is (use --upgrade-kind-clean to recreate)"
   fi
 
-  rm -f /tmp/kind-config-*.yaml
+  # Persist the resolved config inside the distro for reference.
+  # NOTE: /tmp/kind-config-*.yaml may also belong to other tools; only remove
+  # files we actually created (those under /tmp/kind-config-default.yaml).
+  if [ "$_mode" = "apply" ]; then
+    dr mkdir -p "$HOME/.local/config"
+    if [ ! -f "$user_config" ]; then
+      dr cp "$kind_config_path" "$HOME/.local/config/kind-config-resolved.yaml"
+    fi
+    rm -f /tmp/kind-config-default.yaml
+  fi
+
+  # --- kind resource defaults passed in from the Windows host layer ---
+  # Same override pattern as /etc/wsl.conf: the repo template holds the base
+  # config, kind resource defaults are injected at cluster-create time from the
+  # host detection (main_init.ps1 writes ~/.local/config/kind-config.env from
+  # defaults.json wsl_auto.kind), and the user override
+  # (~/.local/config/kind-config-user.yaml, if present) wins.
+  # Requires python3 + PyYAML (base_init.sh installs python3-venv).
+  if command -v python3 &>/dev/null && python3 -c 'import yaml' &>/dev/null; then
+    if [ -f "$HOME/.local/config/kind-config.env" ]; then
+      # shellcheck disable=SC1091
+      . "$HOME/.local/config/kind-config.env"
+      kind_mem_gb="${KIND_MEMORY_GB:-8}"
+      kind_cpu_cores="${KIND_CPU_CORES:-2}"
+      echo "[kind] Resolved cluster resource defaults: memory=${kind_mem_gb}GB, cpu=${kind_cpu_cores} cores"
+      if [ ! -f "$user_config" ] && [ "$_mode" = "apply" ] && kind get clusters 2>/dev/null | grep -q "^default$"; then
+        # Merge the host-resourced defaults into the resolved config so the
+        # next `kind delete cluster` + re-run recreates it with the right size.
+        merged_config="/tmp/kind-config-resolved.yaml"
+        KIND_MEM="$kind_mem_gb" KIND_CPU="$kind_cpu_cores" python3 - "$kind_config_path" "$merged_config" <<'PYEOF'
+import os, sys, yaml
+
+src, dst = sys.argv[1], sys.argv[2]
+with open(src) as f:
+    cfg = yaml.safe_load(f) or {}
+
+mem_mib = int(os.environ["KIND_MEM"]) * 1024
+cpu_m = int(os.environ["KIND_CPU"]) * 1000
+
+# kubeadmConfigPatches entries are {patch: "<yaml string>"} wrappers. Append a
+# KubeletConfiguration patch with systemReserved so the control-plane node
+# reserves the requested CPU/RAM for the cluster.
+for node in cfg.get("nodes", []):
+    kubeadm = node.get("kubeadmConfigPatches") or []
+    normalized = []
+    for entry in kubeadm:
+        # Entries may be plain YAML strings or {patch: ...} maps.
+        text = entry.get("patch") if isinstance(entry, dict) else entry
+        patch = yaml.safe_load(text) or {}
+        if patch.get("kind") == "InitConfiguration":
+            entry = {"patch": yaml.safe_dump(patch, sort_keys=False)}
+        normalized.append(entry)
+    if kubeadm:
+        node["kubeadmConfigPatches"] = normalized
+    # kind resource defaults live under each node, not at the document top level.
+    node.setdefault("kubeadmConfigPatches", []).append(
+        yaml.safe_dump(
+            {"apiVersion": "kubelet.config.k8s.io/v1beta1",
+             "kind": "KubeletConfiguration",
+             "systemReserved": {"cpu": cpu_m, "memory": mem_mib}},
+            sort_keys=False,
+        )
+    )
+
+with open(dst, "w") as f:
+    yaml.safe_dump(cfg, f, sort_keys=False)
+PYEOF
+        if [ -f "$merged_config" ]; then
+          dr cp "$merged_config" "$HOME/.local/config/kind-config-resolved.yaml"
+          echo "[kind] Wrote resolved config (with resource defaults) to ~/.local/config/kind-config-resolved.yaml"
+          rm -f "$merged_config"
+        fi
+      fi
+    else
+      echo "[kind] No ~/.local/config/kind-config.env — run main_init.ps1 with -Apply to pass host resource defaults"
+    fi
+  else
+    echo "[kind] python3/PyYAML unavailable — skipping resource-defaults note"
+  fi
 )
 
 # Cilium — eBPF-based CNI for kind clusters (replaces kube-proxy, enables native NetworkPolicy + service mesh)
 # https://docs.cilium.io/ — zero-trust networking with visibility and performance
 if [ "$_mode" = "apply" ]; then
-  (
-    set -x; cd "$(mktemp -d)" &&
-    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./cilium.tar.gz https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz &&
-    tar -xzf ./cilium.tar.gz &&
-    sudo mv ./cilium /usr/local/bin/cilium
-  )
+  _cilium_status=$(github_version_status /usr/local/bin/cilium "version" "cilium")
+  if [ "$_cilium_status" = "current" ]; then
+    echo "[cilium] already at latest — skipping install"
+  else
+    (
+      set -x; cd "$(mktemp -d)" &&
+      curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./cilium.tar.gz https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz &&
+      tar -xzf ./cilium.tar.gz &&
+      sudo mv ./cilium /usr/local/bin/cilium
+    )
+  fi
 else
   echo "[DRY RUN] Would install cilium CLI"
 fi
@@ -784,13 +922,18 @@ fi
 k9_binary="k9s"
 k9_filename="${k9_binary}_Linux_amd64.tar.gz"
 if download_release_github "derailed" "k9s" "${k9_filename}" "latest"; then
-  k9_dir="/tmp/github-release/${k9_binary}"
-  mkdir -p "$k9_dir"
-  tar -xzf "/tmp/github-release/${k9_filename}" -C "$k9_dir" 2>/dev/null || tar -xzf "/tmp/github-release/${k9_binary}/${k9_filename}" -C "$k9_dir"
-  mv "${k9_dir}/${k9_binary}" "${user_home}/.local/bin/k9s"
-  chmod +x "${user_home}/.local/bin/k9s"
-  dr sudo rm -Rf "/tmp/github-release/${k9_binary}"
-  dr sudo rm -f "/tmp/github-release/${k9_filename}"
+  _k9_status=$(github_version_status "${user_home}/.local/bin/k9s" "version" "k9s")
+  if [ "$_k9_status" = "current" ]; then
+    echo "[k9s] already at latest — skipping install"
+  else
+    k9_dir="/tmp/github-release/${k9_binary}"
+    mkdir -p "$k9_dir"
+    tar -xzf "/tmp/github-release/${k9_filename}" -C "$k9_dir" 2>/dev/null || tar -xzf "/tmp/github-release/${k9_binary}/${k9_filename}" -C "$k9_dir"
+    mv "${k9_dir}/${k9_binary}" "${user_home}/.local/bin/k9s"
+    chmod +x "${user_home}/.local/bin/k9s"
+    dr sudo rm -Rf "/tmp/github-release/${k9_binary}"
+    dr sudo rm -f "/tmp/github-release/${k9_filename}"
+  fi
 fi
 
 echo "steampipe"
@@ -843,12 +986,12 @@ echo "dotNet 8 (current LTS)"
 '# Prefer .NET 8; if the distro no longer ships it (moved to a newer SDK),
 # fall back to whatever dotnet-sdk-* the configured repos offer (latest).
 if apt-cache show dotnet-sdk-8.0 &>/dev/null; then
-  dr sudo apt install -y dotnet-sdk-8.0 aspnetcore-runtime-8.0 dotnet-runtime-8.0
+  apt_install_missing dotnet-sdk-8.0 aspnetcore-runtime-8.0 dotnet-runtime-8.0
 else
   echo "[dotnet] dotnet-sdk-8.0 not in configured repos — installing latest available dotnet-sdk-*"
   _sdk=$(apt-cache search --names-only "^dotnet-sdk-" 2>/dev/null | grep -oE "dotnet-sdk-[0-9]+" | sort -V | tail -1)
   if [ -n "$_sdk" ]; then
-    dr sudo apt install -y "$_sdk"
+    apt_install_missing "$_sdk"
   else
     echo "[dotnet] no dotnet-sdk-* package found in configured repos — skipping" >&2
   fi
