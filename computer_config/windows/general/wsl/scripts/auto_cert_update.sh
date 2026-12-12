@@ -18,7 +18,9 @@ if [ "${TRUST_CERTS_AUTO:-auto}" = "auto" ]; then
   fi
 fi
 
-if [ "$TRUST_CERTS_AUTO" != "yes" ]; then
+# Guard against TRUST_CERTS_AUTO being unset entirely (set -u would otherwise
+# abort here when the var never crossed the wsl.exe boundary).
+if [ "${TRUST_CERTS_AUTO:-yes}" != "yes" ]; then
   echo "WARNING: this script installs whatever CA certificates the TLS handshake"
   echo "presents for the domains below into the SYSTEM trust store."
   echo "Only continue if you trust the network (e.g. your corporate MITM proxy)."

@@ -105,6 +105,18 @@ EOF
   #   sudo sed -i 's|http://archive.ubuntu.com/ubuntu|http://<your-mirror>/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
   #   sudo apt update
 fi
+
+# --- IPv4 preference for outbound connections ---
+# WSL2's NAT networking has broken/slow IPv6 egress: dual-stack hosts
+# (pkgs.k8s.io, packages.microsoft.com, github.com) resolve to IPv6 first,
+# connections hang or fail with "bad record MAC" / 403, then only succeed on
+# the IPv4 retry. Preferring IPv4 system-wide (RFC 3484 precedence) makes
+# curl/apt/wget use the working path on the first attempt.
+if ! grep -q "^precedence ::ffff:0:0/96" /etc/gai.conf 2>/dev/null; then
+  echo "[network] adding IPv4 preference to /etc/gai.conf (WSL2 IPv6 egress workaround)"
+  echo "precedence ::ffff:0:0/96  100" | sudo tee -a /etc/gai.conf > /dev/null
+fi
+
 sudo apt update
 
 cd ~
@@ -112,19 +124,44 @@ if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then
     dr bash "$general_tmp_dir/disable_sudo_pass.sh" "$current_user"
 fi
 
-dr sudo apt list --upgradable 2>/dev/null || true
-dr sudo apt upgrade -y
+# Helper: install only the apt packages that are NOT already present.
+# Avoids re-running apt resolution for everything on subsequent runs.
+apt_install_missing() {
+    local missing=()
+    local pkg
+    for pkg in "$@"; do
+        if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+            missing+=("$pkg")
+        fi
+    done
+    if [ ${#missing[@]} -eq 0 ]; then
+        echo "[apt] all requested packages already installed — skipping"
+        return 0
+    fi
+    echo "[apt] installing missing packages: ${missing[*]}"
+    dr sudo apt install -y "${missing[@]}"
+}
+
+# Upgrade only if there are upgradable packages (skip the resolution pass otherwise)
+_upgradable=$(apt list --upgradable 2>/dev/null | grep -c "/" || true)
+if [ "${_upgradable:-0}" -gt 0 ]; then
+    echo "[apt] $_upgradable package(s) upgradable — upgrading"
+    dr sudo apt upgrade -y
+else
+    echo "[apt] no upgradable packages — skipping upgrade"
+fi
 
 # Base packages — one consolidated install (fewer resolution passes, faster).
 # fonts-noto-cjk (61 MB) is intentionally NOT installed: it is the one package
 # that consistently fails with "Hash Sum mismatch" from archive.ubuntu.com on
 # this network, and CJK rendering is already provided by WSLg's fontconfig
 # fallback. Re-add here only if you actually see tofu boxes in CJK documents.
-dr sudo apt install -y ca-certificates dbus-user-session \
+apt_install_missing ca-certificates dbus-user-session \
     fonts-dejavu-core fonts-liberation \
     fonts-noto-color-emoji \
     dos2unix
-dr sudo apt -y install "python$(python3 -c 'import sys; print(f"{sys.version_info[:][0]}.{sys.version_info[:][1]}")')-venv"
+_pyver=$(python3 -c 'import sys; print(f"{sys.version_info[:][0]}.{sys.version_info[:][1]}")')
+apt_install_missing "python${_pyver}-venv"
 
 dr mkdir -p "${HOME}/.local/bin"
 dr sudo chown -R "${current_user}:${current_user}" "${HOME}/.local"

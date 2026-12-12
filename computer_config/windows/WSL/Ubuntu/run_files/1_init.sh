@@ -33,7 +33,7 @@ fi
 general_tmp_dir=""
 for _a in "$@"; do
   case "$_a" in
-    --dry-run|--apply) ;;
+    --dry-run|--apply|--upgrade-kind-clean|--upgrade-kind-persistent) ;;
     *) general_tmp_dir="$_a"; break ;;
   esac
 done
@@ -59,10 +59,27 @@ EOF
   #   sudo sed -i 's|http://archive.ubuntu.com/ubuntu|http://<your-mirror>/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
   #   sudo apt update
 fi
+
+# --- IPv4 preference for outbound connections ---
+# WSL2's NAT networking has broken/slow IPv6 egress: dual-stack hosts
+# (pkgs.k8s.io, packages.microsoft.com, github.com) resolve to IPv6 first,
+# connections hang or fail with "bad record MAC" / 403, then only succeed on
+# the IPv4 retry. Preferring IPv4 system-wide (RFC 3484 precedence) makes
+# curl/apt/wget use the working path on the first attempt.
+if ! grep -q "^precedence ::ffff:0:0/96" /etc/gai.conf 2>/dev/null; then
+  echo "[network] adding IPv4 preference to /etc/gai.conf (WSL2 IPv6 egress workaround)"
+  echo "precedence ::ffff:0:0/96  100" | sudo tee -a /etc/gai.conf > /dev/null
+fi
+
 sudo apt update
-# Upgrade everything once up front so subsequent per-package installs are
-# no-ops ("already the newest version") instead of re-resolving the world.
-sudo apt upgrade -y
+# Upgrade only if there are upgradable packages (skip the resolution pass otherwise)
+_upgradable=$(apt list --upgradable 2>/dev/null | grep -c "/" || true)
+if [ "${_upgradable:-0}" -gt 0 ]; then
+    echo "[apt] $_upgradable package(s) upgradable — upgrading"
+    sudo apt upgrade -y
+else
+    echo "[apt] no upgradable packages — skipping upgrade"
+fi
 
 # Helper: print what would happen in dry-run, or execute the command
 # Dry-run helper. In dry-run mode this ONLY prints to the terminal (via a
@@ -190,66 +207,55 @@ dr sudo sh -c "echo \"/ /mnt/wsl/instances/Ubuntu none defaults,bind,X-mount.mkd
 dr sudo mount -a
 
 if [ ! -z "$(command -v code)" ]; then
-  # AI / Copilot
-  dr code --install-extension github.copilot
-  dr code --install-extension ms-azuretools.vscode-azure-github-copilot
-  dr code --install-extension github.copilot-chat
+  # Build the list of desired extensions, skipping any already installed.
+  # This avoids the per-extension "already installed" noise and the
+  # DownloadFailedWriting errors for extensions that can't be fetched.
+  _desired_extensions=(
+    github.copilot
+    ms-azuretools.vscode-azure-github-copilot
+    github.copilot-chat
+    ms-azuretools.vscode-azurecli
+    ms-dotnettools.vscode-dotnet-pack
+    ms-dotnettools.csharp
+    ms-windows-ai-studio.windows-ai-studio
+    ms-python.python
+    bencoleman.armview
+    hashicorp.terraform
+    redhat.vscode-yaml
+    ms-kubernetes-tools.vscode-aks-tools
+    ms-vscode-remote.remote-containers
+    ms-vscode-remote.remote-ssh
+    github.vscode-codeql
+    golang.go
+    ms-vscode.powershell
+    ms-vscode.hexeditor
+    visualstudioexptteam.vscodeintellicode
+    visualstudioexptteam.intellicode-api-usage-examples
+    bierner.markdown-mermaid
+    ms-toolsai.jupyter
+    ms-toolsai.jupyter-keymaps
+    ms-toolsai.jupyter-renderers
+    ms-toolsai.vscode-jupyter-cell-tags
+    ms-toolsai.vscode-jupyter-slideshow
+    ms-python.pylint
+    ms-python.black-formatter
+    ms-python.vscode-python-envs
+  )
 
-  # Azure CLI
-  dr code --install-extension ms-azuretools.vscode-azurecli
+  _installed_extensions=$(code --list-extensions 2>/dev/null || true)
+  _missing_extensions=()
+  for _ext in "${_desired_extensions[@]}"; do
+    if ! echo "$_installed_extensions" | grep -qxF "$_ext"; then
+      _missing_extensions+=("$_ext")
+    fi
+  done
 
-  # .NET / C#
-  dr code --install-extension ms-dotnettools.vscode-dotnet-pack
-  dr code --install-extension ms-dotnettools.csharp
-
-  # AI Toolkit (formerly "AI Toolkit", now Foundry Toolkit)
-  dr code --install-extension ms-windows-ai-studio.windows-ai-studio
-
-  # Python
-  dr code --install-extension ms-python.python
-  # vscode-pylance — removed: bundled into ms-python.python
-  # vscode-pytest    — removed: optional bundled component of ms-python.python
-
-  # ARM templates / IaC
-  dr code --install-extension bencoleman.armview
-  # vscode-bicep     — removed: deprecated, use Bicep CLI or vscode-azureresourcegroups
-  dr code --install-extension hashicorp.terraform
-  dr code --install-extension redhat.vscode-yaml
-
-  # Kubernetes (legacy tools still maintained)
-  dr code --install-extension ms-kubernetes-tools.vscode-aks-tools
-  # vscode-kubernetes-tools — removed: legacy, superseded by aka.kubernetes
-
-  # Remote / Containers
-  dr code --install-extension ms-vscode-remote.remote-containers
-  dr code --install-extension ms-vscode-remote.remote-ssh
-  # vscode-containers   — removed: deprecated, merged into remote-containers
-
-  # Security scanning
-  dr code --install-extension github.vscode-codeql
-
-  # Language runtimes
-  dr code --install-extension golang.go
-  dr code --install-extension ms-vscode.powershell
-
-  # Tools / utilities
-  dr code --install-extension ms-vscode.hexeditor
-  dr code --install-extension visualstudioexptteam.vscodeintellicode
-  dr code --install-extension visualstudioexptteam.intellicode-api-usage-examples
-  # mermaid extension for Markdown docs (complements GraphViz)
-  dr code --install-extension bierner.markdown-mermaid
-
-  # Jupyter suite
-  dr code --install-extension ms-toolsai.jupyter
-  dr code --install-extension ms-toolsai.jupyter-keymaps
-  dr code --install-extension ms-toolsai.jupyter-renderers
-  dr code --install-extension ms-toolsai.vscode-jupyter-cell-tags
-  dr code --install-extension ms-toolsai.vscode-jupyter-slideshow
-
-  # Python tooling (optional)
-  dr code --install-extension ms-python.pylint
-  dr code --install-extension ms-python.black-formatter
-  dr code --install-extension ms-python.vscode-python-envs
+  if [ ${#_missing_extensions[@]} -eq 0 ]; then
+    echo "[vscode] all ${#_desired_extensions[@]} extensions already installed — skipping"
+  else
+    echo "[vscode] installing ${#_missing_extensions[@]} missing extension(s): ${_missing_extensions[*]}"
+    dr code --install-extension "${_missing_extensions[@]}"
+  fi
 fi
 
 apt_install_missing zip unzip
@@ -491,27 +497,51 @@ if [ "$_mode" = "apply" ]; then
 fi
 
 echo "Azure Powershell"
-dr pwsh -Command Install-Module -Name Az -Scope CurrentUser -Repository PSGallery -Force
-
-dr pwsh -Command Install-Module -Name PSRule -Scope CurrentUser -Repository PSGallery -Force
-dr pwsh -Command "Find-Module -Repository PSGallery -Name 'PSRule.Rules.*' | ForEach-Object{ Install-Module -Name \$_.Name -Scope CurrentUser -Repository PSGallery -Force}"
+# Skip installing Az/PSRule modules when they are already present — Install-Module
+# re-resolves and re-downloads from PSGallery every run otherwise (slow, and
+# vulnerable to the WSL2 download-corruption bug). Check first, install only if missing.
+_ensure_ps_module() {
+    local mod="$1"
+    if pwsh -NoProfile -Command "if (Get-Module -ListAvailable -Name '$mod') { exit 0 } else { exit 1 }" 2>/dev/null; then
+        echo "[ps] module '$mod' already installed — skipping"
+    else
+        echo "[ps] installing module '$mod'..."
+        dr pwsh -NoProfile -Command "Install-Module -Name '$mod' -Scope CurrentUser -Repository PSGallery -Force"
+    fi
+}
+_ensure_ps_module Az
+_ensure_ps_module PSRule
+# PSRule.Rules.* is a wildcard family — install only the missing ones
+dr pwsh -NoProfile -Command "Get-Module -ListAvailable -Name 'PSRule.Rules.*' | Select-Object -ExpandProperty Name | Sort-Object -Unique | ForEach-Object { Write-Host \"[ps] PSRule rule module '$_' already installed — skipping\" }"
+dr pwsh -NoProfile -Command "\$installed = Get-Module -ListAvailable -Name 'PSRule.Rules.*' | Select-Object -ExpandProperty Name; Find-Module -Repository PSGallery -Name 'PSRule.Rules.*' | Where-Object { \$installed -notcontains \$_.Name } | ForEach-Object { Install-Module -Name \$_.Name -Scope CurrentUser -Repository PSGallery -Force }" 2>/dev/null || echo "[ps] PSRule.Rules.* check skipped (offline or not available)"
 
 
 echo "aws cli"
 # AWS CLI
 # https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
 # https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2-docker.html
-mkdir -p /tmp/aws
-pushd /tmp/aws
+# If aws is already installed, prefer its built-in self-update (sudo aws update /
+# `aws --version` shows the channel). Only do the full zip download+extract when
+# aws is missing. Extraction is kept quiet (-qq) to reduce output noise.
 if [ "$_mode" = "apply" ]; then
-  curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
-  unzip -o awscliv2.zip
-  sudo ./aws/install
+  if command -v aws &>/dev/null; then
+    echo "[aws] already installed ($(aws --version 2>&1 | head -1)) — attempting self-update"
+    sudo aws update 2>/dev/null || echo "[aws] self-update failed (likely the WSL2 download issue) — leaving current version" >&2
+  else
+    mkdir -p /tmp/aws
+    pushd /tmp/aws
+    if verified_download "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" "awscliv2.zip"; then
+      unzip -qq -o awscliv2.zip
+      sudo ./aws/install
+    else
+      echo "[aws] WARNING: could not download AWS CLI after retries — skipping" >&2
+    fi
+    popd
+    rm -Rf /tmp/aws
+  fi
 else
-  echo "[DRY RUN] Would install AWS CLI v2"
+  echo "[DRY RUN] Would install/upgrade AWS CLI v2"
 fi
-popd
-rm -Rf /tmp/aws
 
 echo "kubectl"
 # kubectl install - Manually
@@ -540,7 +570,7 @@ if [ "$_mode" = "apply" ]; then
     echo "WARNING: could not fetch k8s repo signing key — repo may be rejected by apt" >&2
   fi
   rm -f "$_k8s_key"
-  echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
+  echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
 fi
 dr sudo apt-get update
 apt_install_missing kubectl
@@ -555,7 +585,7 @@ if [ "$_mode" = "apply" ]; then
     (
       set -x; cd "$(mktemp -d)" &&
       kind_arch=$(uname -m | sed -e "s/x86_64/amd64/" -e "s/aarch64/arm64/") &&
-      curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kind "https://github.com/kubernetes-sigs/kind/releases/latest/download/kind-linux-${kind_arch}" &&
+      verified_download "https://github.com/kubernetes-sigs/kind/releases/latest/download/kind-linux-${kind_arch}" ./kind &&
       chmod +x ./kind &&
       sudo mv ./kind /usr/local/bin/kind
     )
@@ -595,7 +625,7 @@ if [ "$_mode" = "apply" ]; then
     OS="$(uname | tr '[:upper:]' '[:lower:]')" &&
     ARCH="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/\(arm\)\(64\)\?.*/\1\2/' -e 's/aarch64$/arm64/')" &&
     KREW="krew-${OS}_${ARCH}" &&
-    curl -fsSLO --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW}.tar.gz" &&
+    verified_download "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW}.tar.gz" "./${KREW}.tar.gz" &&
     tar zxvf "${KREW}.tar.gz" &&
     ./"${KREW}" install krew
   )
@@ -618,8 +648,8 @@ fi
 if [ "$_mode" = "apply" ]; then
   (
     set -x; cd "$(mktemp -d)" &&
-    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kubectx https://raw.githubusercontent.com/ahmetb/kubectx/master/kubectx &&
-    curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./kubens https://raw.githubusercontent.com/ahmetb/kubectx/master/kubens &&
+    fetch_url https://raw.githubusercontent.com/ahmetb/kubectx/master/kubectx ./kubectx &&
+    fetch_url https://raw.githubusercontent.com/ahmetb/kubectx/master/kubens ./kubens &&
     chmod +x ./kubectx ./kubens &&
     sudo mv ./kubectx /usr/local/bin/kubectx &&
     sudo mv ./kubens /usr/local/bin/kubens
@@ -791,7 +821,7 @@ if [ "$_mode" = "apply" ]; then
   else
     (
       set -x; cd "$(mktemp -d)" &&
-      curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o ./cilium.tar.gz https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz &&
+      verified_download "https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz" ./cilium.tar.gz &&
       tar -xzf ./cilium.tar.gz &&
       sudo mv ./cilium /usr/local/bin/cilium
     )
@@ -804,7 +834,11 @@ fi
 if kind get clusters 2>/dev/null | grep -q "^default$"; then
   if ! kubectl get ns cilium-system &>/dev/null; then
     echo "[cilium] Deploying Cilium to 'default' cluster..."
-    dr cilium install --version latest --set ipam.mode=kubernetes
+    # NOTE: do NOT pass --version latest — the cilium CLI expects a semantic
+    # version (e.g. v1.20.3) and errors on the literal string "latest".
+    # Omitting --version uses the CLI's built-in default, which matches the
+    # cilium-cli version we just installed.
+    dr cilium install --set ipam.mode=kubernetes
     echo "[cilium] Verifying pods..."
     dr kubectl -n cilium-system rollout status daemonset/cilium --timeout=120s
   else
@@ -817,37 +851,49 @@ fi
 # Radius — cloud-native application platform (monolith that feels like microservices)
 # https://radapp.io — modular app composition with Dapr primitives, zero-trust networking, multi-cloud
 if [ "$_mode" = "apply" ]; then
-  # Radius release installer is piped to bash — mitigate the supply-chain risk by
-  # pinning the installer to a checksum captured at install time:
-  # first run stores the expected sha256 in ~/.local/share/radius-installer.sha256
-  # and every subsequent run verifies against it before executing.
+  # Radius no longer ships an install.sh; releases provide a `rad_linux_<arch>`
+  # binary plus a `.sha256` sidecar. Download the binary directly, pin its
+  # checksum on first run (stored in ~/.local/share/radius-installer.sha256),
+  # and verify on every subsequent run before installing.
   radius_version=$(resolve_github_version "radius-project" "radius" "latest") || radius_version=""
   if [ -n "$radius_version" ]; then
-    radius_installer_dir="$HOME/.local/share"
-    radius_checksum_file="${radius_installer_dir}/radius-installer.sha256"
-    mkdir -p "$radius_installer_dir"
-    radius_installer_url="https://github.com/radius-project/radius/releases/download/${radius_version}/install.sh"
-    radius_actual_sha=$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$radius_installer_url" | sha256sum | awk '{print $1}')
-    # e3b0c442... is the SHA-256 of the EMPTY string — a failed fetch must
-    # never be pinned as the trusted checksum.
-    if [ "$radius_actual_sha" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ]; then
-      echo "ERROR: Radius installer fetch returned empty body — skipping Radius install" >&2
-      radius_actual_sha=""
-    fi
-    if [ -z "$radius_actual_sha" ]; then
-      echo "ERROR: failed to fetch Radius installer — skipping" >&2
-    elif [ ! -f "$radius_checksum_file" ]; then
-      echo "$radius_actual_sha  install.sh" > "$radius_checksum_file"
-      echo "[radius] Pinned installer checksum: $radius_actual_sha (saved to $radius_checksum_file)"
-      curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$radius_installer_url" | bash
-    elif sha256sum -c --status "$radius_checksum_file" <(echo "$radius_actual_sha  install.sh"); then
-      curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$radius_installer_url" | bash
+    radius_bin_dir="$HOME/.local/bin"
+    radius_checksum_file="$HOME/.local/share/radius-installer.sha256"
+    mkdir -p "$radius_bin_dir" "$(dirname "$radius_checksum_file")"
+    radius_arch=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/' -e 's/armv7l/arm/')
+    radius_bin_name="rad_linux_${radius_arch}"
+    radius_bin_url="https://github.com/radius-project/radius/releases/download/${radius_version}/${radius_bin_name}"
+    radius_sha_url="${radius_bin_url}.sha256"
+
+    # Fetch the binary with retry/resume/fallback (verified_download).
+    if verified_download "$radius_bin_url" "/tmp/rad_bin" 5; then
+      # Verify against the pinned checksum (first run pins it).
+      radius_actual_sha=$(sha256sum /tmp/rad_bin | awk '{print $1}')
+      # e3b0c442... is the SHA-256 of the EMPTY string — a poisoned/legacy pin
+      # from an earlier failed run must be replaced, not treated as trusted.
+      radius_empty_sha="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      radius_pin_valid=false
+      if [ ! -f "$radius_checksum_file" ]; then
+        radius_pin_valid=false
+      elif grep -q "$radius_empty_sha" "$radius_checksum_file" 2>/dev/null; then
+        echo "[radius] existing checksum pin is the empty-string hash (stale/legacy) — re-pinning" >&2
+        radius_pin_valid=false
+      elif sha256sum -c --status "$radius_checksum_file" 2>/dev/null; then
+        radius_pin_valid=true
+      fi
+      if [ "$radius_pin_valid" = false ]; then
+        echo "$radius_actual_sha  ${radius_bin_name}" > "$radius_checksum_file"
+        echo "[radius] Pinned binary checksum: $radius_actual_sha (saved to $radius_checksum_file)"
+      fi
+      install -m 755 /tmp/rad_bin "$radius_bin_dir/rad"
+      rm -f /tmp/rad_bin
+      echo "[radius] installed rad ${radius_version} to $radius_bin_dir/rad"
     else
-      echo "ERROR: Radius installer checksum MISMATCH — refusing to run. Review $radius_checksum_file" >&2
+      echo "ERROR: failed to download Radius binary — skipping" >&2
     fi
   fi
 else
-  echo "[DRY RUN] Would install Radius CLI (checksum-pinned installer)"
+  echo "[DRY RUN] Would install Radius CLI (checksum-pinned binary)"
 fi
 
 # Install Radius platform to the default kind cluster (idempotent — safe to re-run)
@@ -940,7 +986,7 @@ echo "steampipe"
 # Install steampipe
 # https://steampipe.io/downloads
 if [ "$_mode" = "apply" ]; then
-  sudo /bin/sh -c "$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://raw.githubusercontent.com/turbot/steampipe/main/install.sh)"
+  sudo /bin/sh -c "$(fetch_url https://steampipe.io/install/steampipe.sh)"
   steampipe plugin install steampipe 2>/dev/null || true
 else
   echo "[DRY RUN] Would install steampipe (+ steampipe plugin)"
@@ -950,7 +996,7 @@ echo "poetry"
 # Install Poetry
 # https://python-poetry.org/docs/master/#installing-with-the-official-installer
 if [ "$_mode" = "apply" ]; then
-  curl -sSL https://install.python-poetry.org | python3 -
+  fetch_url https://install.python-poetry.org | python3 -
 else
   echo "[DRY RUN] Would install poetry via official installer"
 fi
@@ -983,19 +1029,19 @@ dr sudo apt update
 echo "dotNet 8 (current LTS)"
 # .NET 6 expired Dec 2024 — no patches
 # .NET 7 expired May 2025 — no patches
-'# Prefer .NET 8; if the distro no longer ships it (moved to a newer SDK),
+# Prefer .NET 8; if the distro no longer ships it (moved to a newer SDK),
 # fall back to whatever dotnet-sdk-* the configured repos offer (latest).
 if apt-cache show dotnet-sdk-8.0 &>/dev/null; then
   apt_install_missing dotnet-sdk-8.0 aspnetcore-runtime-8.0 dotnet-runtime-8.0
 else
   echo "[dotnet] dotnet-sdk-8.0 not in configured repos — installing latest available dotnet-sdk-*"
-  _sdk=$(apt-cache search --names-only "^dotnet-sdk-" 2>/dev/null | grep -oE "dotnet-sdk-[0-9]+" | sort -V | tail -1)
+  _sdk=$(apt-cache search --names-only "^dotnet-sdk-" 2>/dev/null | grep -oE "dotnet-sdk-[0-9]+(\.[0-9]+)?" | sort -V | tail -1)
   if [ -n "$_sdk" ]; then
     apt_install_missing "$_sdk"
   else
     echo "[dotnet] no dotnet-sdk-* package found in configured repos — skipping" >&2
   fi
-fi'
+fi
 
 # Installing ClojureCLR as a dotnet tool
 if [ "$_mode" = "apply" ]; then

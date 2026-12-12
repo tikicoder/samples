@@ -131,6 +131,13 @@ if [ ! $(command -v "kubectl") ]; then
     dr echo "alias k=kubectl" >> "${user_aliases}"
   fi
 fi
+# `kubectl ctx` / `k ctx` context switching — provided by the kubectx krew plugin
+# (krew plugins are invoked as `kubectl <plugin>`, so this works with or without the k alias).
+if [ $(command -v "kubectl") ] && [ $(command -v krew 2>/dev/null || command -v "${HOME}/.krew/bin/krew" 2>/dev/null) ]; then
+  if ! kubectl ctx &>/dev/null 2>&1 && ! krew ctx &>/dev/null 2>&1; then
+    dr krew install ctx 2>/dev/null || echo "[alias] krew 'ctx' plugin install skipped (offline or unavailable)" >&2
+  fi
+fi
 # kubectx + kubens: convenient aliases for cluster/context switching (installed as separate binaries)
 if [ $(command -v "kubectl") ] && [ $(command -v "kubectx") ]; then
   if [ $(grep -ic "alias kctx=kubectx" "${user_aliases}" ) -lt 1  ]; then

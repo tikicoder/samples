@@ -54,13 +54,38 @@ fi
 
 echo "Download Version: $version"
 
-if ! curl -fsSL "https://github.com/${repo_owner}/${repo}/releases/download/${version}/${file_name}" -o "${save_location}/${file_name}"; then
-  echo "ERROR: failed to download ${file_name} from ${version}" >&2
+# Download with bounded retries + integrity validation. WSL2 has a known bug
+# (microsoft/WSL#42049) that corrupts inbound TCP on large HTTPS transfers,
+# producing truncated files that pass curl's exit code but fail at unzip/exec
+# time. Retry until the artifact validates (archive integrity or non-empty).
+download_with_validation() {
+  local url="$1" dest="$2" attempts="${3:-5}" i valid
+  for i in $(seq 1 "$attempts"); do
+    if curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "$url" -o "$dest" 2>/dev/null; then
+      valid=0
+      case "$dest" in
+        *.zip)        command -v unzip &>/dev/null && unzip -tqq "$dest" &>/dev/null && valid=1 ;;
+        *.tar.gz|*.tgz) tar -tzf "$dest" &>/dev/null && valid=1 ;;
+        *)            [ -s "$dest" ] && valid=1 ;;
+      esac
+      if [ "$valid" = "1" ]; then return 0; fi
+      echo "WARNING: attempt $i/$attempts produced a corrupt/empty file; retrying..." >&2
+    else
+      echo "WARNING: attempt $i/$attempts failed (curl error); retrying..." >&2
+    fi
+    sleep $((i * 2))
+  done
+  echo "ERROR: failed to download $url after $attempts attempts" >&2
+  rm -f "$dest"
+  return 1
+}
+
+if ! download_with_validation "https://github.com/${repo_owner}/${repo}/releases/download/${version}/${file_name}" "${save_location}/${file_name}"; then
   exit 1
 fi
 
 if [ -n "${checksum_file}" ]; then
-  if curl -fsSL "https://github.com/${repo_owner}/${repo}/releases/download/${version}/${checksum_file}" -o "${save_location}/${checksum_file}"; then
+  if download_with_validation "https://github.com/${repo_owner}/${repo}/releases/download/${version}/${checksum_file}" "${save_location}/${checksum_file}" 3; then
     if (cd "$save_location" && sha256sum -c --status "$checksum_file"); then
       echo "Checksum verified: ${file_name}"
     else
