@@ -517,30 +517,67 @@ dr pwsh -NoProfile -Command "\$installed = Get-Module -ListAvailable -Name 'PSRu
 
 
 echo "aws cli"
-# AWS CLI
+# AWS CLI v2
 # https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
-# https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2-docker.html
-# If aws is already installed, prefer its built-in self-update (sudo aws update /
-# `aws --version` shows the channel). Only do the full zip download+extract when
-# aws is missing. Extraction is kept quiet (-qq) to reduce output noise.
-if [ "$_mode" = "apply" ]; then
-  if command -v aws &>/dev/null; then
-    echo "[aws] already installed ($(aws --version 2>&1 | head -1)) — attempting self-update"
-    sudo aws update 2>/dev/null || echo "[aws] self-update failed (likely the WSL2 download issue) — leaving current version" >&2
-  else
-    mkdir -p /tmp/aws
-    pushd /tmp/aws
-    if verified_download "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" "awscliv2.zip"; then
-      unzip -qq -o awscliv2.zip
-      sudo ./aws/install
-    else
-      echo "[aws] WARNING: could not download AWS CLI after retries — skipping" >&2
+#
+# Update policy:
+#   - If aws is missing, install it (quiet download+extract).
+#   - If aws is present, compare the installed version against the latest
+#     release and only re-install when the remote is NEWER. The exe self-update
+#     (`aws update`) is attempted first but is unreliable under the WSL2
+#     download-corruption issue (microsoft/WSL#42049), so we fall back to a
+#     version check + silent installer run.
+# All extraction/install output is suppressed; we print a single status line so
+# the user knows something is happening without a wall of unzip noise.
+_aws_latest_version() {
+    # The aws/aws-cli GitHub repo publishes version tags (e.g. "2.43.7", no
+    # "v" prefix). The releases API 404s for this repo, so use the tags list.
+    curl -fsSL --max-time 30 "https://api.github.com/repos/aws/aws-cli/tags?per_page=100" 2>/dev/null \
+        | grep -oE '"name": *"[0-9]+\.[0-9]+\.[0-9]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1 || true
+}
+_aws_installed_version() {
+    aws --version 2>/dev/null | grep -oE 'aws-cli/[0-9]+\.[0-9]+\.[0-9]+' | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true
+}
+_aws_install_silent() {
+    # Download + extract + install with all noisy output suppressed.
+    local tmpdir; tmpdir=$(mktemp -d)
+    if verified_download "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" "$tmpdir/awscliv2.zip" 5 >/dev/null 2>&1; then
+        unzip -qq -o "$tmpdir/awscliv2.zip" -d "$tmpdir" >/dev/null 2>&1
+        sudo "$tmpdir/aws/install" --update >/dev/null 2>&1 || sudo "$tmpdir/aws/install" >/dev/null 2>&1
+        rm -Rf "$tmpdir"
+        return 0
     fi
-    popd
-    rm -Rf /tmp/aws
-  fi
+    rm -Rf "$tmpdir"
+    return 1
+}
+if [ "$_mode" = "apply" ]; then
+    _installed=$(_aws_installed_version)
+    if [ -z "$_installed" ]; then
+        echo "[aws] not installed — installing (this will take a moment)..."
+        if _aws_install_silent; then
+            echo "[aws] installed $(aws --version 2>&1 | head -1)"
+        else
+            echo "[aws] WARNING: could not install AWS CLI after retries" >&2
+        fi
+    else
+        _latest=$(_aws_latest_version)
+        if [ -n "$_latest" ] && [ "$_latest" != "$_installed" ]; then
+            # Compare with sort -V to decide direction (latest could be older in theory)
+            _newest=$(printf '%s\n%s\n' "$_installed" "$_latest" | sort -V | tail -1)
+            if [ "$_newest" = "$_latest" ]; then
+                echo "[aws] updating $_installed -> $_latest (this will take a moment)..."
+                if _aws_install_silent; then
+                    echo "[aws] now at $(aws --version 2>&1 | head -1)"
+                else
+                    echo "[aws] WARNING: update failed (WSL2 download issue?) — staying on $_installed" >&2
+                fi
+            fi
+        else
+            echo "[aws] already at latest ($_installed) — skipping"
+        fi
+    fi
 else
-  echo "[DRY RUN] Would install/upgrade AWS CLI v2"
+    echo "[DRY RUN] Would install/upgrade AWS CLI v2 (only if a newer version exists)"
 fi
 
 echo "kubectl"
