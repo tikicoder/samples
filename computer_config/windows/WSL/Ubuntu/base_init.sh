@@ -117,6 +117,23 @@ if ! grep -q "^precedence ::ffff:0:0/96" /etc/gai.conf 2>/dev/null; then
   echo "precedence ::ffff:0:0/96  100" | sudo tee -a /etc/gai.conf > /dev/null
 fi
 
+# --- WSL2 TCP-corruption proxy (microsoft/WSL#42049): honor existing config ---
+# A previous run (or -Proxy loopback from the Windows side) may have already
+# pointed apt/curl/docker at the Windows-host proxy. Load that state so THIS
+# run's apt/downloads immediately benefit, even before main_init.ps1 runs the
+# full setup_wsl_proxy.sh pass below.
+if [ -f "${HOME}/.local/config/wsl-proxy.env" ]; then
+  # shellcheck disable=SC1091
+  . "${HOME}/.local/config/wsl-proxy.env" 2>/dev/null || true
+  if [ "${WSL_PROXY_MODE:-}" = "loopback" ] && [ -n "${WSL_PROXY_URL:-}" ]; then
+    export http_proxy="$WSL_PROXY_URL" https_proxy="$WSL_PROXY_URL"
+    export HTTP_PROXY="$WSL_PROXY_URL" HTTPS_PROXY="$WSL_PROXY_URL"
+    export no_proxy="localhost,127.0.0.1,::1,169.254.169.254"
+    export NO_PROXY="$no_proxy"
+    echo "[wsl-proxy] loaded existing proxy config from state file ($WSL_PROXY_URL)"
+  fi
+fi
+
 sudo apt update
 
 cd ~
@@ -197,6 +214,22 @@ else
 fi
 
 dr python3 -m pip install certifi pyyaml
+
+# Keep pip itself current (idempotent — only acts when a newer release exists).
+# Runs in the user venv; the venv's pip.conf keeps it user-scoped.
+if [ "$_mode" = "apply" ]; then
+  # Compare only the numeric version. `pip --version` prints "pip 26.3.1 from
+  # ..." — extract the token AFTER the literal word "pip" that is itself a
+  # version-like string, not the word.
+  _pip_cur=$(python3 -m pip --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1 || true)
+  _pip_lat=$(curl -fsSL --max-time 30 https://pypi.org/pypi/pip/json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null || true)
+  if [ -n "$_pip_cur" ] && [ -n "$_pip_lat" ] && [ "$_pip_cur" != "$_pip_lat" ]; then
+    echo "[pip] upgrading pip ${_pip_cur} -> ${_pip_lat}"
+    python3 -m pip install --quiet --upgrade pip || echo "[pip] pip upgrade failed (offline?) — continuing" >&2
+  else
+    echo "[pip] pip is current (${_pip_cur:-unknown}) — skipping"
+  fi
+fi
 
 if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then
     dr mv "${general_tmp_dir}/disable_sudo_pass.sh" "${HOME}/.local/bin/disable_sudo_pass"

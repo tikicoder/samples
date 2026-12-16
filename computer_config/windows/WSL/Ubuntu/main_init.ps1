@@ -18,6 +18,12 @@
     [Parameter(HelpMessage = "Run only the setup step(s) whose run_files script starts with this number (e.g. 0 runs 0_ssls.ps1). Omit to run all steps in order.")]
     [string]$Step,
 
+    [Parameter(HelpMessage = "WSL2 TCP-corruption workaround (microsoft/WSL#42049) proxy mode: 'loopback' points WSL's apt/curl/docker at the Windows-host proxy; 'unset' removes proxy configuration. Omit entirely to leave existing proxy configuration untouched. A bare -Proxy is treated as 'loopback'.")]
+    [switch]$Proxy,
+
+    [Parameter(HelpMessage = "Explicit proxy mode value for -Proxy: 'loopback' or 'unset'. Optional; a bare -Proxy means 'loopback'.")]
+    [string]$ProxyMode,
+
     [switch]$ListSteps
 )
 
@@ -70,6 +76,11 @@ PARAMETERS
                     'clean' deletes the existing 'default' cluster and
                     recreates it from the resolved config — this destroys
                     all pods, volumes, and images inside it.
+    -Proxy          WSL2 TCP-corruption workaround (microsoft/WSL#42049).
+                    'loopback' points WSL's apt/curl/docker at a proxy on
+                    the Windows host so TLS terminates on Windows' clean
+                    network stack. 'unset' removes proxy config. If the
+                    flag is omitted, existing proxy config is left as-is.
     -Step           Run only the setup step(s) whose run_files script name
                     starts with this number (e.g. -Step 0 runs 0_ssls.ps1).
                     Omit to run all steps in order.
@@ -252,6 +263,54 @@ $dryRunArg = if ($Apply.IsPresent) { "--apply" } else { "--dry-run" }
 # first) via TRUST_CERTS_AUTO. This line is kept as a harmless no-op marker.
 if ($Yes.IsPresent) { $env:TRUST_CERTS_AUTO = "yes" } else { $env:TRUST_CERTS_AUTO = "auto" }
 wsl -d $distroName bash "$($general_defaults.tmp_directory)/base_init.sh" "$dryRunArg" "$($general_defaults.tmp_directory)"
+
+# proxy mode: only acts when -Proxy is explicitly provided. Omit the flag to
+# leave any existing proxy configuration untouched. Accepts bare -Proxy
+# (switch -> loopback), -Proxy loopback / -Proxy unset via -ProxyMode, or
+# -Proxy:$true / -Proxy:$false forms.
+$ProxyModeResolved = $null
+if ($PSBoundParameters.ContainsKey('Proxy') -or $PSBoundParameters.ContainsKey('ProxyMode')) {
+    $candidates = @()
+    if ($PSBoundParameters.ContainsKey('ProxyMode') -and $ProxyMode) { $candidates += $ProxyMode }
+    if ($PSBoundParameters.ContainsKey('Proxy')) {
+        if ($Proxy -is [boolean]) { if ($Proxy) { $candidates += 'loopback' } }
+        else { $candidates += [string]$Proxy }
+    }
+    foreach ($c in $candidates) {
+        if ($c -is [string] -and $c -in @("loopback", "unset")) { $ProxyModeResolved = $c; break }
+    }
+    if (-not $ProxyModeResolved) { $ProxyModeResolved = "loopback" }
+}
+$Proxy = $ProxyModeResolved
+
+# --- WSL2 TCP-corruption workaround proxy (microsoft/WSL#42049) ---
+# Runs AFTER base_init.sh (which needs the proxy for its own apt/downloads
+# when already configured from a previous run) and BEFORE the numbered steps
+# (1_init.sh docker/kind/cilium pulls all benefit). Idempotent: configures
+# apt/docker/shell env once, then verifies reachability every run.
+$proxyScript = Join-Path $scriptPath_init_mainset "..\..\general\wsl\scripts\setup_wsl_proxy.sh"
+if (-not $ProxyModeResolved) {
+    # No -Proxy/-ProxyMode passed: leave whatever proxy configuration exists as-is.
+} elseif (-not (Test-Path $proxyScript)) {
+    Write-Host "[PROXY] setup_wsl_proxy.sh not found at $proxyScript — skipping" -ForegroundColor Yellow
+} else {
+    # Convert the Windows path to a WSL path and run it in the distro.
+    # NOTE: wsl.exe writes UTF-16LE to stdout, so strip NUL bytes before
+    # using the result as a path (previous runs failed with "could not
+    # resolve distro path" because of embedded NULs).
+    $proxyScriptWsl = (wsl.exe -d $distroName -- wslpath -a "$proxyScript" 2>$null) -replace "`0", ""
+    $proxyScriptWsl = ($proxyScriptWsl | Select-Object -First 1).Trim()
+    if ($LASTEXITCODE -eq 0 -and $proxyScriptWsl) {
+        wsl -d $distroName bash $proxyScriptWsl "$dryRunArg" "--mode=$Proxy"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "wsl proxy setup reported failure (mode=$Proxy) — continuing; downloads may be flaky"
+        }
+    } else {
+        Write-Warning "could not resolve distro path for setup_wsl_proxy.sh — proxy mode=$Proxy not applied"
+    }
+} else {
+    Write-Host "[PROXY] setup_wsl_proxy.sh not found at $proxyScript — skipping" -ForegroundColor Yellow
+}
 
 # --- Deploy /etc/wsl.conf (idempotent with key-level merge using shared helper) ---
 $wslConfPath = "/etc/wsl.conf"

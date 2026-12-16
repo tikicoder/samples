@@ -126,10 +126,10 @@ if [ ! $(command -v "terraform") ]; then
     dr echo "alias tf=terraform" >> "${user_aliases}"
   fi
 fi
-if [ ! $(command -v "kubectl") ]; then
-  if [ $(grep -ic "alias k=kubectl" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias k=kubectl" >> "${user_aliases}"
-  fi
+# The `k` alias is useful regardless of whether kubectl is installed yet —
+# the guard previously inverted this (only added it when kubectl was MISSING).
+if [ $(grep -ic "alias k=kubectl" "${user_aliases}" ) -lt 1  ]; then
+  dr echo "alias k=kubectl" >> "${user_aliases}"
 fi
 # `kubectl ctx` / `k ctx` context switching — provided by the kubectx krew plugin
 # (krew plugins are invoked as `kubectl <plugin>`, so this works with or without the k alias).

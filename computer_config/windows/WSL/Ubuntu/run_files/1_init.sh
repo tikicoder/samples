@@ -594,6 +594,7 @@ echo "kubectl"
 if [ ! -d "/etc/apt/keyrings" ]; then
   dr sudo mkdir -p -m 755 /etc/apt/keyrings
 fi
+_k8s_repo_updated=false
 if [ "$_mode" = "apply" ]; then
   sTBL=$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://dl.k8s.io/release/stable.txt | sed -E "s#^(v[0-9]+\.[0-9]+)\..*#\1#")
   # -o with --yes overwrites without the interactive "Overwrite? (y/N)" prompt
@@ -603,22 +604,31 @@ if [ "$_mode" = "apply" ]; then
   _k8s_key=$(mktemp)
   if curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://pkgs.k8s.io/core:/stable:${sTBL}/deb/Release.key" -o "$_k8s_key" && [ -s "$_k8s_key" ]; then
     sudo gpg --yes --batch --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg < "$_k8s_key"
+    _k8s_repo_updated=true
   else
     echo "WARNING: could not fetch k8s repo signing key — repo may be rejected by apt" >&2
   fi
   rm -f "$_k8s_key"
   echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
+  _k8s_repo_updated=true
 fi
-dr sudo apt-get update
+if $_k8s_repo_updated; then dr sudo apt-get update; fi
 apt_install_missing kubectl
 
 # kind — run local Kubernetes clusters using Docker containers
 # Official install: https://kind.sigs.k8s.io/docs/user/quick-start/
+# _kind_setup_done=true when this run performed kind setup that was NOT
+# skipped: the binary was missing (fresh install) OR the cluster was created/
+# recreated (--upgrade-kind-clean or first run). The cilium/hubble CLI blocks
+# below install only on that path, per the setup contract.
+_kind_setup_done=false
 if [ "$_mode" = "apply" ]; then
   _kind_status=$(github_version_status /usr/local/bin/kind "--version" "kind")
   if [ "$_kind_status" = "current" ]; then
     echo "[kind] already at latest — skipping install"
   else
+    _kind_had_binary=false
+    [ -x /usr/local/bin/kind ] && _kind_had_binary=true
     (
       set -x; cd "$(mktemp -d)" &&
       kind_arch=$(uname -m | sed -e "s/x86_64/amd64/" -e "s/aarch64/arm64/") &&
@@ -626,6 +636,8 @@ if [ "$_mode" = "apply" ]; then
       chmod +x ./kind &&
       sudo mv ./kind /usr/local/bin/kind
     )
+    # "Setup was not skipped" = kind binary did not exist before this run.
+    if ! $_kind_had_binary; then _kind_setup_done=true; fi
   fi
 else
   echo "[DRY RUN] Would install kind (latest)"
@@ -640,12 +652,21 @@ if [ "$(grep -ic "source <(kubectl completion bash)" "${user_bash_file}" 2>/dev/
 fi
 
 # kubectl convert install - Manually
+# NOTE: dl.k8s.io is fronted by Google's infrastructure; a plain `curl` here has
+# intermittently hit "OpenSSL SSL_read: decryption failed or bad record mac"
+# (transient TLS corruption from proxies/AV). verified_download's wget→curl
+# tool fallback recovers from that reliably.
 if [ "$_mode" = "apply" ]; then
   mkdir -p /tmp/kube
   pushd /tmp/kube
-  curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -o kubectl-convert "https://dl.k8s.io/release/$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 -L https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl-convert"
-  chmod 755 kubectl-convert
-  mv ./kubectl-convert "${user_home}/.local/bin/kubectl-convert"
+  _k8s_stable=$(verified_download https://dl.k8s.io/release/stable.txt ./stable.txt && cat ./stable.txt)
+  if [ -n "${_k8s_stable:-}" ]; then
+    verified_download "https://dl.k8s.io/release/${_k8s_stable}/bin/linux/amd64/kubectl-convert" ./kubectl-convert
+    chmod 755 kubectl-convert
+    mv ./kubectl-convert "${user_home}/.local/bin/kubectl-convert"
+  else
+    echo "[kubectl-convert] failed to resolve latest stable version — skipping" >&2
+  fi
   popd
   rm -Rf /tmp/kube
 fi
@@ -682,6 +703,9 @@ fi
 
 # kubectx + kubens: Power tools for kubectl (as separate binaries, not krew plugins)
 # https://github.com/ahmetb/kubectx — installed as standalone scripts for reliability
+# NOTE: /usr/local/bin lands on every shell's PATH automatically — no .bashrc
+# edit needed (avoids the stale-root-copy `line 129: kubectx: command not found`
+# ordering failures from running an outdated /tmp copy of this script).
 if [ "$_mode" = "apply" ]; then
   (
     set -x; cd "$(mktemp -d)" &&
@@ -693,6 +717,14 @@ if [ "$_mode" = "apply" ]; then
   )
 else
   echo "[DRY RUN] Would install kubectx + kubens"
+fi
+
+# krew plugins: ctx (kubectx as a plugin) + ns (quick namespace switching)
+# (krew is already on PATH for this script session — see above). Installed on
+# the same contract as cilium/hubble: when kind setup was not skipped.
+if [ "$_mode" = "apply" ] && command -v kubectl &>/dev/null; then
+  kubectl krew install ctx 2>/dev/null || echo "[krew] 'ctx' plugin install skipped (offline or already installed)" >&2
+  kubectl krew install ns 2>/dev/null || echo "[krew] 'ns' plugin install skipped (offline or already installed)" >&2
 fi
 
 # kind cluster defaults — create default based on system resources with user override support
@@ -764,6 +796,8 @@ EOF
       --name default \
       --config "$kind_config_path" \
       --wait 120s
+    # A cluster was created/recreated this run — kind setup was NOT skipped.
+    if [ "$_mode" = "apply" ]; then _kind_setup_done=true; fi
   else
     echo "[kind] Default cluster already exists — leaving as-is (use --upgrade-kind-clean to recreate)"
   fi
@@ -851,6 +885,9 @@ PYEOF
 
 # Cilium — eBPF-based CNI for kind clusters (replaces kube-proxy, enables native NetworkPolicy + service mesh)
 # https://docs.cilium.io/ — zero-trust networking with visibility and performance
+# Per the setup contract: the CLI is (re)installed whenever kind setup itself
+# was not skipped (first install or version update); otherwise this is a skip.
+_cilium_cli_installed=false
 if [ "$_mode" = "apply" ]; then
   _cilium_status=$(github_version_status /usr/local/bin/cilium "version" "cilium")
   if [ "$_cilium_status" = "current" ]; then
@@ -861,15 +898,39 @@ if [ "$_mode" = "apply" ]; then
       verified_download "https://github.com/cilium/cilium-cli/releases/latest/download/cilium-linux-amd64.tar.gz" ./cilium.tar.gz &&
       tar -xzf ./cilium.tar.gz &&
       sudo mv ./cilium /usr/local/bin/cilium
-    )
+    ) && _cilium_cli_installed=true
   fi
 else
   echo "[DRY RUN] Would install cilium CLI"
 fi
 
+# Hubble CLI — companion observability/flow-visibility tool for Cilium
+# (https://github.com/cilium/hubble). Same contract as cilium above: install
+# only when kind setup was not skipped; otherwise skip.
+_hubble_cli_installed=false
+if [ "$_mode" = "apply" ]; then
+  _hubble_status=$(github_version_status /usr/local/bin/hubble "version" "hubble")
+  if [ "$_hubble_status" = "current" ]; then
+    echo "[hubble] already at latest — skipping install"
+  else
+    (
+      set -x; cd "$(mktemp -d)" &&
+      verified_download "https://github.com/cilium/hubble/releases/latest/download/hubble-linux-amd64.tar.gz" ./hubble.tar.gz &&
+      tar -xzf ./hubble.tar.gz &&
+      sudo mv ./hubble /usr/local/bin/hubble
+    ) && _hubble_cli_installed=true
+  fi
+else
+  echo "[DRY RUN] Would install hubble CLI"
+fi
+
 # Deploy Cilium to the default kind cluster if it exists (idempotent — safe to re-run)
 if kind get clusters 2>/dev/null | grep -q "^default$"; then
-  if ! kubectl get ns cilium-system &>/dev/null; then
+  # Guard on the ACTUAL resource: the cilium DaemonSet lives in kube-system.
+  # (The old "cilium-system" namespace check never matched, so every run
+  # reinstalled cilium — and with --upgrade-kind-clean the fresh cluster's
+  # node had no cached quay.io images, re-exposing the pull path.)
+  if ! kubectl get ds cilium -n kube-system &>/dev/null; then
     echo "[cilium] Deploying Cilium to 'default' cluster..."
     # NOTE: do NOT pass --version latest — the cilium CLI expects a semantic
     # version (e.g. v1.20.3) and errors on the literal string "latest".
@@ -877,7 +938,9 @@ if kind get clusters 2>/dev/null | grep -q "^default$"; then
     # cilium-cli version we just installed.
     dr cilium install --set ipam.mode=kubernetes
     echo "[cilium] Verifying pods..."
-    dr kubectl -n cilium-system rollout status daemonset/cilium --timeout=120s
+    # DaemonSets live in kube-system, not cilium-system (that name came from
+    # an older cilium status-check error message, not from this deployment).
+    dr kubectl -n kube-system rollout status daemonset/cilium --timeout=120s
   else
     echo "[cilium] Cilium already deployed — skipping"
   fi
@@ -934,12 +997,20 @@ else
 fi
 
 # Install Radius platform to the default kind cluster (idempotent — safe to re-run)
+# NOTE: rad was just installed to ~/.local/bin, which may not be on this
+# shell's PATH yet — resolve it explicitly instead of relying on lookup.
 if kind get clusters 2>/dev/null | grep -q "^default$"; then
   if ! kubectl get ns app-platform-system &>/dev/null; then
     echo "[radius] Installing Radius platform to 'default' cluster..."
-    dr rad init --wait
-    # kind uses its own kubeconfig at ~/.kube/config — nothing to copy elsewhere.
-    echo "[radius] Radius platform installed and configured"
+    _rad_cmd="$HOME/.local/bin/rad"
+    [ -x "$_rad_cmd" ] || _rad_cmd=$(command -v rad)
+    if [ -n "$_rad_cmd" ]; then
+      dr "$_rad_cmd" init --wait
+      # kind uses its own kubeconfig at ~/.kube/config — nothing to copy elsewhere.
+      echo "[radius] Radius platform installed and configured"
+    else
+      echo "[radius] rad binary not found — Radius platform init skipped" >&2
+    fi
   else
     echo "[radius] Radius platform already installed — skipping init"
   fi
@@ -1022,9 +1093,21 @@ fi
 echo "steampipe"
 # Install steampipe
 # https://steampipe.io/downloads
+# Idempotent: the official installer re-downloads/reinstalls every run even
+# when the binary is current — gate on version comparison like kind/cilium.
 if [ "$_mode" = "apply" ]; then
-  sudo /bin/sh -c "$(fetch_url https://steampipe.io/install/steampipe.sh)"
-  steampipe plugin install steampipe 2>/dev/null || true
+  _sp_status=$(github_version_status /usr/local/bin/steampipe "--version" "steampipe")
+  if [ "$_sp_status" = "current" ]; then
+    echo "[steampipe] already at latest — skipping install"
+  else
+    sudo /bin/sh -c "$(fetch_url https://steampipe.io/install/steampipe.sh)"
+    # Plugin push failed with "tls: bad record MAC" without the proxy —
+    # retry a few times; non-fatal either way.
+    for _i in 1 2 3; do
+      steampipe plugin install steampipe 2>/dev/null && break
+      sleep $((_i * 3))
+    done
+  fi
 else
   echo "[DRY RUN] Would install steampipe (+ steampipe plugin)"
 fi
@@ -1063,21 +1146,17 @@ fi
 
 dr sudo apt update
 
-echo "dotNet 8 (current LTS)"
-# .NET 6 expired Dec 2024 — no patches
-# .NET 7 expired May 2025 — no patches
-# Prefer .NET 8; if the distro no longer ships it (moved to a newer SDK),
-# fall back to whatever dotnet-sdk-* the configured repos offer (latest).
-if apt-cache show dotnet-sdk-8.0 &>/dev/null; then
-  apt_install_missing dotnet-sdk-8.0 aspnetcore-runtime-8.0 dotnet-runtime-8.0
+echo "dotnet"
+# Always install the LATEST dotnet-sdk-* the configured repos offer (current LTS:
+# .NET 10). The previous 8.0-pinned preference pulled in dotnet-sdk-8.0 on
+# distros that still shipped it; the SDK is a metapackage that already includes
+# the matching runtime/apphost packs, so one package is enough.
+_sdk=$(apt-cache search --names-only "^dotnet-sdk-" 2>/dev/null | grep -oE "dotnet-sdk-[0-9]+(\.[0-9]+)?" | sort -V | tail -1)
+if [ -n "$_sdk" ]; then
+  echo "[dotnet] installing latest available SDK: $_sdk"
+  apt_install_missing "$_sdk"
 else
-  echo "[dotnet] dotnet-sdk-8.0 not in configured repos — installing latest available dotnet-sdk-*"
-  _sdk=$(apt-cache search --names-only "^dotnet-sdk-" 2>/dev/null | grep -oE "dotnet-sdk-[0-9]+(\.[0-9]+)?" | sort -V | tail -1)
-  if [ -n "$_sdk" ]; then
-    apt_install_missing "$_sdk"
-  else
-    echo "[dotnet] no dotnet-sdk-* package found in configured repos — skipping" >&2
-  fi
+  echo "[dotnet] no dotnet-sdk-* package found in configured repos — skipping" >&2
 fi
 
 # Installing ClojureCLR as a dotnet tool

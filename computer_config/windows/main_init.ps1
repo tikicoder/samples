@@ -18,7 +18,13 @@
     [string]$Processors = "",
 
     [Parameter(HelpMessage = "Override swap size in GB (e.g., -Swap 8).")]
-    [string]$Swap = ""
+    [string]$Swap = "",
+
+    [Parameter(HelpMessage = "WSL2 TCP-corruption workaround (microsoft/WSL#42049) proxy mode: 'loopback' runs a proxy on the Windows host and points WSL at it; 'unset' removes all proxy configuration. Omit entirely to leave existing proxy configuration untouched. A bare -Proxy is treated as 'loopback'.")]
+    [switch]$Proxy,
+
+    [Parameter(HelpMessage = "Explicit proxy mode value for -Proxy: 'loopback' or 'unset'. Optional; a bare -Proxy means 'loopback'.")]
+    [string]$ProxyMode
 )
 
 <#
@@ -109,6 +115,7 @@ function Relaunch-UnderPwsh {
     if ($Memory) { $relaunchArgs += '-Memory', $Memory }
     if ($Processors) { $relaunchArgs += '-Processors', $Processors }
     if ($Swap) { $relaunchArgs += '-Swap', $Swap }
+    if ($ProxyModeResolved) { $relaunchArgs += '-ProxyMode', $ProxyModeResolved }
 
     Start-Process pwsh -Verb RunAs -ArgumentList $relaunchArgs -Wait
     exit 0
@@ -168,6 +175,7 @@ if ($is_dry_run) {
         Write-Host "Re-launching as Administrator..." -ForegroundColor Cyan
         Start-Sleep -Seconds 2
         $arguments = "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Apply"
+        if ($ProxyModeResolved) { $arguments += "-ProxyMode", $ProxyModeResolved }
         Start-Process pwsh -Verb RunAs -ArgumentList $arguments
         exit
     } else {
@@ -251,6 +259,43 @@ if ($Clean) {
     }
     Write-Host "WSL uninstalled. Clean install: wsl --install"
     exit 0
+}
+
+# proxy mode: only acts when -Proxy is explicitly provided. Omit the flag to
+# leave any existing proxy configuration untouched. Accepts bare -Proxy
+# (switch -> loopback), -Proxy loopback / -Proxy unset via -ProxyMode, or
+# -Proxy:$true / -Proxy:$false forms.
+$ProxyModeResolved = $null
+if ($PSBoundParameters.ContainsKey('Proxy') -or $PSBoundParameters.ContainsKey('ProxyMode')) {
+    $candidates = @()
+    if ($PSBoundParameters.ContainsKey('ProxyMode') -and $ProxyMode) { $candidates += $ProxyMode }
+    if ($PSBoundParameters.ContainsKey('Proxy')) {
+        if ($Proxy -is [boolean]) { if ($Proxy) { $candidates += 'loopback' } }
+        else { $candidates += [string]$Proxy }
+    }
+    foreach ($c in $candidates) {
+        if ($c -is [string] -and $c -in @("loopback", "unset")) { $ProxyModeResolved = $c; break }
+    }
+    if (-not $ProxyModeResolved) { $ProxyModeResolved = "loopback" }
+}
+$Proxy = $ProxyModeResolved
+
+# --- WSL2 TCP-corruption workaround proxy (microsoft/WSL#42049) ---
+# 'loopback': run mitmproxy on the Windows host and point WSL's
+# apt/curl/docker at it — TLS then terminates on Windows' clean network
+# stack instead of the corrupting WSL2 inbound-TCP path.
+# 'unset': remove all proxy configuration (direct connections).
+$proxyScript = Join-Path $scriptPath_init_mainset "general\wsl\scripts\wsl_proxy.ps1"
+if (-not $ProxyModeResolved) {
+    # No -Proxy/-ProxyMode passed: leave whatever proxy configuration exists as-is.
+} elseif (-not (Test-Path $proxyScript)) {
+    Write-Host "[PROXY] wsl_proxy.ps1 not found at $proxyScript — skipping" -ForegroundColor Yellow
+} else {
+    if ($Proxy -eq "loopback") {
+        & $proxyScript -Action start
+    } else {
+        & $proxyScript -Action stop
+    }
 }
 
 # --- Detect host resources and generate .wslconfig ---
