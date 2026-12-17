@@ -114,21 +114,15 @@ sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https
 sudo apt install -y gnome-text-editor gedit gimp nautilus vlc x11-apps gtk2-engines-pixbuf
 
 # https://github.com/microsoft/wslg#install-and-run-gui-apps
-chrome_deb="$work_dir/google-chrome-stable.deb"
 chrome_installed_version=$(dpkg-query -W -f='${Version}' google-chrome-stable 2>/dev/null || true)
-if ! wget -q --show-progress -O "$chrome_deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; then
-  echo "[chrome] ERROR: failed to download Google Chrome package" >&2
+chrome_candidate_version=$(apt-cache policy google-chrome-stable | awk '/Candidate:/ {print $2}')
+if [ -z "$chrome_candidate_version" ] || [ "$chrome_candidate_version" = "(none)" ]; then
+  echo "[chrome] ERROR: no Google Chrome candidate is available from configured apt sources" >&2
   exit 1
-elif ! dpkg-deb --info "$chrome_deb" >/dev/null 2>&1; then
-  echo "[chrome] ERROR: downloaded Google Chrome package is invalid" >&2
-  exit 1
+elif [ -z "$chrome_installed_version" ] || dpkg --compare-versions "$chrome_candidate_version" gt "$chrome_installed_version"; then
+  sudo apt install -y google-chrome-stable
 else
-  chrome_candidate_version=$(dpkg-deb -f "$chrome_deb" Version)
-  if [ -z "$chrome_installed_version" ] || dpkg --compare-versions "$chrome_candidate_version" gt "$chrome_installed_version"; then
-    sudo apt install -f -y "$chrome_deb"
-  else
-    echo "[chrome] already at current version ($chrome_installed_version) — skipping install"
-  fi
+  echo "[chrome] already at current version ($chrome_installed_version) — skipping install"
 fi
 
 ## Microsoft Edge Stable Browser — use the official repo method so the version
