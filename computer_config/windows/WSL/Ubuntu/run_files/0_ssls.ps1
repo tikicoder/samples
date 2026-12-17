@@ -83,7 +83,7 @@ if (-not $Apply.IsPresent) {
     # mismatch" self-healing (idempotent — safe to re-write).
     wsl -d $general_defaults.main_distro sudo bash -c 'if [ ! -f /etc/apt/apt.conf.d/99tikicoder ]; then printf "Acquire::Retries \"5\";\nAcquire::http::No-Cache \"true\";\nAcquire::https::No-Cache \"true\";\n" > /etc/apt/apt.conf.d/99tikicoder; fi'
 
-    wsl -d $general_defaults.main_distro sudo apt update
+    wsl -d $general_defaults.main_distro sudo apt-get update
     # --fix-missing lets apt skip a single still-bad package instead of aborting
     # the whole upgrade, so a transient mirror hiccup doesn't block the rest.
     wsl -d $general_defaults.main_distro sudo apt upgrade -y --fix-missing

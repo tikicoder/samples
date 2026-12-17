@@ -48,6 +48,8 @@ export DEBIAN_FRONTEND=noninteractive
 # "Hash Sum mismatch" happens when /var/lib/apt/lists is stale relative to a
 # just-updated mirror; No-Cache forces fresh lists and Retries=5 rides out
 # transient mirror/CDN hiccups (including the tls: bad record MAC you saw).
+# NOTE: script call sites use apt-get (not apt) — apt's stable-CLI warning is
+# unavoidable when apt itself is invoked from scripts.
 if [ ! -f /etc/apt/apt.conf.d/99tikicoder ]; then
   sudo tee /etc/apt/apt.conf.d/99tikicoder > /dev/null << 'EOF'
 Acquire::Retries "5";
@@ -57,7 +59,7 @@ EOF
   # Optional: if "Hash Sum mismatch" persists on specific large packages (a
   # TLS-inspecting proxy corrupting downloads), point apt at a nearby mirror:
   #   sudo sed -i 's|http://archive.ubuntu.com/ubuntu|http://<your-mirror>/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
-  #   sudo apt update
+  #   sudo apt-get update
 fi
 
 # --- IPv4 preference for outbound connections ---
@@ -71,7 +73,7 @@ if ! grep -q "^precedence ::ffff:0:0/96" /etc/gai.conf 2>/dev/null; then
   echo "precedence ::ffff:0:0/96  100" | sudo tee -a /etc/gai.conf > /dev/null
 fi
 
-sudo apt update
+sudo apt-get update
 # Upgrade only if there are upgradable packages (skip the resolution pass otherwise)
 _upgradable=$(apt list --upgradable 2>/dev/null | grep -c "/" || true)
 if [ "${_upgradable:-0}" -gt 0 ]; then
@@ -374,7 +376,7 @@ if [ "$_mode" = "apply" ]; then
   # returns non-zero for ANY fetch failure (including transient hash-sum
   # mismatches), which previously caused a healthy repo to be misdiagnosed
   # and docker-ce to be replaced by the older distro docker.io.
-  _docker_update_out=$(sudo apt update 2>&1)
+  _docker_update_out=$(sudo apt-get update 2>&1)
   if echo "$_docker_update_out" | grep -qE '404|does not have a Release file|No release file'; then
     echo "Docker repo not yet available for this Ubuntu release — falling back to distro packages"
     apt_install_missing docker.io docker-compose-plugin
@@ -597,20 +599,22 @@ fi
 _k8s_repo_updated=false
 if [ "$_mode" = "apply" ]; then
   sTBL=$(curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 https://dl.k8s.io/release/stable.txt | sed -E "s#^(v[0-9]+\.[0-9]+)\..*#\1#")
-  # -o with --yes overwrites without the interactive "Overwrite? (y/N)" prompt
-  # that hangs unattended runs.
-  # Fetch to a temp file and verify non-empty before dearmoring — a failed
-  # fetch previously left a 0-byte keyring that made apt reject the repo.
-  _k8s_key=$(mktemp)
-  if curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://pkgs.k8s.io/core:/stable:${sTBL}/deb/Release.key" -o "$_k8s_key" && [ -s "$_k8s_key" ]; then
-    sudo gpg --yes --batch --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg < "$_k8s_key"
-    _k8s_repo_updated=true
-  else
-    echo "WARNING: could not fetch k8s repo signing key — repo may be rejected by apt" >&2
+  if [ -n "${sTBL:-}" ] && { [ ! -f /etc/apt/keyrings/kubernetes-apt-keyring.gpg ] || [ ! -f /etc/apt/sources.list.d/kubernetes.list ]; }; then
+    # Fetch to a temp file and verify non-empty before dearmoring. The official
+    # path includes "/stable:/<minor>" (for example, "/stable:/v1.38").
+    _k8s_key=$(mktemp)
+    if curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 --max-time 300 "https://pkgs.k8s.io/core:/stable:/${sTBL}/deb/Release.key" -o "$_k8s_key" && [ -s "$_k8s_key" ]; then
+      sudo gpg --yes --batch --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg < "$_k8s_key"
+      _k8s_repo_updated=true
+    else
+      echo "WARNING: could not fetch k8s repo signing key — repo may be rejected by apt" >&2
+    fi
+    rm -f "$_k8s_key"
   fi
-  rm -f "$_k8s_key"
-  echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
-  _k8s_repo_updated=true
+  if [ -n "${sTBL:-}" ] && [ ! -f /etc/apt/sources.list.d/kubernetes.list ]; then
+    echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${sTBL}/deb/ /" | sudo tee /etc/apt/sources.list.d/kubernetes.list > /dev/null
+    _k8s_repo_updated=true
+  fi
 fi
 if $_k8s_repo_updated; then dr sudo apt-get update; fi
 apt_install_missing kubectl
@@ -883,6 +887,116 @@ PYEOF
   fi
 )
 
+  # Kind nodes run separate containerd instances inside Docker containers. They
+  # cannot reach the Windows/WSL loopback proxy directly, so relay the proxy onto
+  # the kind Docker network and trust the mitmproxy CA inside each node.
+  configure_kind_containerd_proxy() {
+    local gateway relay_url relay_pid relay_port ca_cert node
+    relay_port=18081
+    gateway=$(docker network inspect kind --format '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' 2>/dev/null | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print; exit}')
+    ca_cert="/usr/local/share/ca-certificates/mitmproxy-ca.crt"
+
+    if [ -z "$gateway" ] || [ ! -f "$ca_cert" ]; then
+      echo "[kind] containerd proxy relay skipped — kind network or mitmproxy CA unavailable" >&2
+      return 1
+    fi
+
+    relay_pid=$(pgrep -f "kind-proxy-relay.py $gateway $relay_port" 2>/dev/null | head -1)
+    if [ -z "$relay_pid" ]; then
+      cat > /tmp/kind-proxy-relay.py <<'PY'
+import socket
+import sys
+import threading
+
+listen_ip, listen_port = sys.argv[1], int(sys.argv[2])
+target_ip, target_port = "127.0.0.1", 18080
+
+def relay(source, destination):
+      try:
+          while True:
+              data = source.recv(65536)
+              if not data:
+                  break
+              destination.sendall(data)
+      except OSError:
+          pass
+      finally:
+          try:
+              source.shutdown(socket.SHUT_WR)
+          except OSError:
+              pass
+
+listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind((listen_ip, listen_port))
+listener.listen(128)
+while True:
+      source, _ = listener.accept()
+      try:
+          destination = socket.create_connection((target_ip, target_port), timeout=10)
+      except OSError:
+          source.close()
+          continue
+      threading.Thread(target=relay, args=(source, destination), daemon=True).start()
+      threading.Thread(target=relay, args=(destination, source), daemon=True).start()
+PY
+      nohup python3 /tmp/kind-proxy-relay.py "$gateway" "$relay_port" >/tmp/kind-proxy-relay.log 2>&1 &
+      sleep 1
+    fi
+
+    relay_url="http://${gateway}:${relay_port}"
+    for node in $(kind get nodes --name default 2>/dev/null); do
+      docker exec "$node" mkdir -p /etc/systemd/system/containerd.service.d /usr/local/share/ca-certificates
+      cat "$ca_cert" | docker exec -i "$node" tee /usr/local/share/ca-certificates/mitmproxy-ca.crt >/dev/null
+      docker exec "$node" update-ca-certificates >/dev/null 2>&1 || true
+      docker exec -i "$node" sh -s -- "$relay_url" <<'NODE'
+relay_url="$1"
+cat > /etc/systemd/system/containerd.service.d/proxy.conf <<EOF
+[Service]
+Environment="HTTP_PROXY=$relay_url"
+Environment="HTTPS_PROXY=$relay_url"
+Environment="NO_PROXY=localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+EOF
+systemctl daemon-reload
+systemctl restart containerd
+NODE
+    done
+
+    echo "[kind] containerd proxy configured at $relay_url"
+  }
+
+  if [ "$_mode" = "apply" ] && kind get clusters 2>/dev/null | grep -q "^default$"; then
+    configure_kind_containerd_proxy || true
+  fi
+
+  # Preload Cilium images through the Docker host, whose network path is more
+  # reliable than containerd pulling Quay blobs directly inside a kind node.
+  preload_kind_cilium_images() {
+    local image name node oci_dir tar_file
+    for image in \
+      "cilium|quay.io/cilium/cilium:v1.20.3" \
+      "cilium-envoy|quay.io/cilium/cilium-envoy:v1.38.6-1791537840-00e749f11f69334c625e53fc1ce2fc6c7f34a51f" \
+      "cilium-operator|quay.io/cilium/operator-generic:v1.20.3" \
+      "hubble-relay|quay.io/cilium/hubble-relay:v1.20.3"; do
+      name="${image%%|*}"
+      image="${image#*|}"
+      echo "[kind] preloading $name image"
+      docker pull "$image" >/dev/null 2>&1 || { echo "[kind] failed to pull $image" >&2; continue; }
+      oci_dir="/tmp/$name-oci"
+      tar_file="/tmp/$name.tar"
+      rm -rf "$oci_dir"
+      skopeo copy "docker-daemon:$image" "oci:$oci_dir:$name" >/dev/null 2>&1 || { echo "[kind] failed to convert $image to OCI" >&2; continue; }
+      tar -C "$oci_dir" -cf "$tar_file" .
+      for node in $(kind get nodes --name default 2>/dev/null); do
+        docker exec -i "$node" ctr --namespace=k8s.io images import --all-platforms --digests /dev/stdin < "$tar_file"
+      done
+    done
+  }
+
+  if [ "$_mode" = "apply" ] && kind get clusters 2>/dev/null | grep -q "^default$"; then
+    preload_kind_cilium_images
+  fi
+
 # Cilium — eBPF-based CNI for kind clusters (replaces kube-proxy, enables native NetworkPolicy + service mesh)
 # https://docs.cilium.io/ — zero-trust networking with visibility and performance
 # Per the setup contract: the CLI is (re)installed whenever kind setup itself
@@ -936,7 +1050,11 @@ if kind get clusters 2>/dev/null | grep -q "^default$"; then
     # version (e.g. v1.20.3) and errors on the literal string "latest".
     # Omitting --version uses the CLI's built-in default, which matches the
     # cilium-cli version we just installed.
-    dr cilium install --set ipam.mode=kubernetes
+    dr cilium install \
+      --set ipam.mode=kubernetes \
+      --set hubble.enabled=true \
+      --set hubble.relay.enabled=true \
+      --set hubble.ui.enabled=false
     echo "[cilium] Verifying pods..."
     # DaemonSets live in kube-system, not cilium-system (that name came from
     # an older cilium status-check error message, not from this deployment).
@@ -946,6 +1064,26 @@ if kind get clusters 2>/dev/null | grep -q "^default$"; then
   fi
 else
   echo "[cilium] No default cluster yet — Cilium CLI installed, deployment deferred"
+fi
+
+# Keep the Hubble CLI pointed at Relay instead of its default local 4245
+# listener. Start a local port-forward once the Relay service exists.
+export HUBBLE_SERVER="localhost:4245"
+if [ "$_mode" = "apply" ] && kind get clusters 2>/dev/null | grep -q "^default$"; then
+  if kubectl get svc hubble-relay -n kube-system >/dev/null 2>&1; then
+    if ! timeout 1 bash -c "echo > /dev/tcp/127.0.0.1/4245" 2>/dev/null; then
+      nohup kubectl port-forward -n kube-system service/hubble-relay 4245:80 >/tmp/hubble-relay-port-forward.log 2>&1 </dev/null &
+      for _hubble_i in 1 2 3 4 5; do
+        if timeout 1 bash -c "echo > /dev/tcp/127.0.0.1/4245" 2>/dev/null; then
+          echo "[hubble] relay port-forward ready on localhost:4245"
+          break
+        fi
+        sleep 1
+      done
+    else
+      echo "[hubble] relay port-forward already listening on localhost:4245"
+    fi
+  fi
 fi
 
 # Radius — cloud-native application platform (monolith that feels like microservices)
@@ -996,6 +1134,40 @@ else
   echo "[DRY RUN] Would install Radius CLI (checksum-pinned binary)"
 fi
 
+# Radius deploys Bicep templates through a managed Bicep CLI. Install it
+# independently of the Radius control plane so `rad` works even after a rerun
+# or when the control plane is already initialized.
+if [ "$_mode" = "apply" ]; then
+  _rad_cmd="$HOME/.local/bin/rad"
+  [ -x "$_rad_cmd" ] || _rad_cmd=$(command -v rad)
+  if [ -n "${_rad_cmd:-}" ]; then
+    if "$_rad_cmd" bicep download 2>/tmp/rad-bicep-download.err; then
+      echo "[radius] Bicep CLI installed"
+    else
+      mkdir -p "$HOME/.rad/bin"
+      _bicep_tag=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --max-time 300 \
+        https://api.github.com/repos/Azure/bicep/releases/latest \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))')
+      if [ -n "${_bicep_tag:-}" ]; then
+        _bicep_url="https://github.com/Azure/bicep/releases/download/${_bicep_tag}/bicep-linux-x64"
+        if verified_download "$_bicep_url" /tmp/bicep-linux-x64 5; then
+          install -m 755 /tmp/bicep-linux-x64 "$HOME/.rad/bin/bicep"
+          rm -f /tmp/bicep-linux-x64
+          echo "[radius] Bicep CLI installed via proxy fallback"
+        else
+          echo "[radius] ERROR: failed to install Bicep CLI" >&2
+        fi
+      else
+        echo "[radius] ERROR: failed to resolve Bicep release" >&2
+      fi
+    fi
+  else
+    echo "[radius] rad binary not found — Bicep CLI install skipped" >&2
+  fi
+else
+  echo "[DRY RUN] Would install Radius Bicep CLI"
+fi
+
 # Install Radius platform to the default kind cluster (idempotent — safe to re-run)
 # NOTE: rad was just installed to ~/.local/bin, which may not be on this
 # shell's PATH yet — resolve it explicitly instead of relying on lookup.
@@ -1005,9 +1177,16 @@ if kind get clusters 2>/dev/null | grep -q "^default$"; then
     _rad_cmd="$HOME/.local/bin/rad"
     [ -x "$_rad_cmd" ] || _rad_cmd=$(command -v rad)
     if [ -n "$_rad_cmd" ]; then
-      dr "$_rad_cmd" init --wait
-      # kind uses its own kubeconfig at ~/.kube/config — nothing to copy elsewhere.
-      echo "[radius] Radius platform installed and configured"
+      if dr "$_rad_cmd" init; then
+        # kind uses its own kubeconfig at ~/.kube/config — nothing to copy elsewhere.
+        if kubectl get ns app-platform-system &>/dev/null; then
+          echo "[radius] Radius platform installed and configured"
+        else
+          echo "[radius] rad init completed without creating app-platform-system — installation incomplete" >&2
+        fi
+      else
+        echo "[radius] rad init failed — Radius installation incomplete" >&2
+      fi
     else
       echo "[radius] rad binary not found — Radius platform init skipped" >&2
     fi
@@ -1144,7 +1323,7 @@ fi
 # Install dotNet
 # https://learn.microsoft.com/en-us/dotnet/core/install/linux-ubuntu
 
-dr sudo apt update
+dr sudo apt-get update
 
 echo "dotnet"
 # Always install the LATEST dotnet-sdk-* the configured repos offer (current LTS:

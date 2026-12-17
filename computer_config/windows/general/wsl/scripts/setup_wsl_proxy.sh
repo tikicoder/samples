@@ -60,6 +60,56 @@ fi
 win_state="${win_profile}/.config/wsl/wsl-proxy.json"
 win_mitm_confdir="${win_profile}/.config/wsl/mitm"
 win_ca_cert="${win_mitm_confdir}/mitmproxy-ca-cert.pem"
+# The Windows-side manager script lives next to this one in the repo, but the
+# distro can only launch it via pwsh.exe (Windows path), so also deploy
+# a copy under the Windows profile dir for reliable interop launching.
+win_proxy_ps1="${win_profile}/.config/wsl/wsl_proxy.ps1"
+
+# --- ~/.bashrc hook (the one-file switch) -----------------------------------
+# A tiny managed line in ~/.bashrc sources ~/.wslproxy.sh when that file exists.
+# 'unset' mode simply deletes ~/.wslproxy.sh — that alone disables the proxy for
+# interactive shells; no .bashrc editing is ever needed.
+wslproxy_hook="$HOME/.wslproxy.sh"
+bashrc_snippet="$HOME/.bashrc.d/wsl-proxy.sh"
+
+ensure_bashrc_hook() {
+    local snippet_src script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    snippet_src="$script_dir/wsl_proxy.bashrc.sh"
+    if grep -q 'wslproxy' "$HOME/.bashrc" 2>/dev/null; then
+        return 0  # hook already wired
+    fi
+    if [ -f "$snippet_src" ]; then
+        mkdir -p "$HOME/.bashrc.d"
+        cp "$snippet_src" "$bashrc_snippet"
+    else
+        cat > "$bashrc_snippet" << 'SNIPPET'
+# WSL2 proxy bootstrap (microsoft/WSL#42049) — managed by setup_wsl_proxy.sh.
+# Sources ~/.wslproxy.sh when it exists; 'unset' mode deletes that file to
+# disable the proxy — no .bashrc edits required.
+if [ -f "$HOME/.wslproxy.sh" ] && [ -z "${_WSL_PROXY_BOOTSTRAP_DONE:-}" ]; then
+    _WSL_PROXY_BOOTSTRAP_DONE=1
+    . "$HOME/.wslproxy.sh"
+    unset _WSL_PROXY_BOOTSTRAP_DONE
+fi
+SNIPPET
+    fi
+    # Make sure ~/.bashrc picks the snippet up. Ubuntu's stock .bashrc sources
+    # ~/.bashrc.d/*; handle the no-bashrc.d case by appending a source line.
+    if ! grep -q 'bashrc.d' "$HOME/.bashrc" 2>/dev/null; then
+        printf '\n[ -f "$HOME/.bashrc.d/wsl-proxy.sh" ] && . "$HOME/.bashrc.d/wsl-proxy.sh"\n' >> "$HOME/.bashrc"
+    fi
+    echo "[wsl-proxy] bashrc hook wired: $bashrc_snippet -> $wslproxy_hook"
+}
+
+remove_bashrc_hook() {
+    rm -f "$bashrc_snippet"
+    # Drop any appended source line from .bashrc (idempotent, best-effort).
+    if [ -f "$HOME/.bashrc" ] && grep -q 'bashrc.d/wsl-proxy.sh' "$HOME/.bashrc" 2>/dev/null; then
+        sed -i '/bashrc\.d\/wsl-proxy\.sh/d' "$HOME/.bashrc"
+    fi
+    echo "[wsl-proxy] bashrc hook removed: $bashrc_snippet"
+}
 
 # Resolve proxy host + port. Priority: existing state file > Windows state file
 # > default (127.0.0.1:18080 via mirrored loopback).
@@ -128,26 +178,69 @@ setup_loopback() {
     export HTTP_PROXY="$url" HTTPS_PROXY="$url"
     export no_proxy="localhost,127.0.0.1,::1,169.254.169.254"
     export NO_PROXY="$no_proxy"
+    export HUBBLE_SERVER="localhost:4245"
+    if [ -f /usr/local/share/ca-certificates/mitmproxy-ca.crt ]; then
+        export NODE_EXTRA_CA_CERTS="/usr/local/share/ca-certificates/mitmproxy-ca.crt"
+        export NODE_USE_SYSTEM_CA="1"
+    fi
 
     # 2. Trust the mitmproxy CA (system store — covers curl/apt/openssl).
     trust_mitm_ca
 
-    # 3. Persist for future interactive shells.
+    # 3. Persist for future interactive shells: one file (~/.wslproxy.sh) that
+    #    the ~/.bashrc hook sources. 'unset' mode just deletes this file.
     if [ "$_mode" = "apply" ]; then
-        if ! grep -q "wsl-proxy" /etc/profile.d/wsl-proxy.sh 2>/dev/null; then
-            sudo tee /etc/profile.d/wsl-proxy.sh > /dev/null << EOF
-# WSL2 inbound-TCP corruption workaround (microsoft/WSL#42049).
-# Plain-HTTP proxy on the Windows host (mitmproxy); TLS terminates on
-# Windows' clean network stack instead of the corrupting WSL2 one.
-# Managed by setup_wsl_proxy.sh — remove this file to disable.
-export http_proxy="$url"
-export https_proxy="$url"
-export HTTP_PROXY="\$http_proxy"
-export HTTPS_PROXY="\$https_proxy"
-export no_proxy="localhost,127.0.0.1,::1,169.254.169.254"
-export NO_PROXY="\$no_proxy"
-EOF
-        fi
+        local script_dir
+        script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+        {
+            echo "# WSL2 inbound-TCP corruption workaround (microsoft/WSL#42049)."
+            echo "# Plain-HTTP proxy on the Windows host (mitmproxy); TLS terminates on"
+            echo "# Windows' clean network stack instead of the corrupting WSL2 one."
+            echo "# Managed by setup_wsl_proxy.sh — delete this file to disable."
+            echo "export http_proxy=\"$url\""
+            echo "export https_proxy=\"$url\""
+            echo 'export HTTP_PROXY="$http_proxy"'
+            echo 'export HTTPS_PROXY="$https_proxy"'
+            echo 'export no_proxy="localhost,127.0.0.1,::1,169.254.169.254"'
+            echo 'export NO_PROXY="$no_proxy"'
+            echo 'export HUBBLE_SERVER="localhost:4245"'
+            echo 'if command -v kubectl >/dev/null 2>&1 && ! timeout 1 bash -c "echo > /dev/tcp/127.0.0.1/4245" 2>/dev/null; then'
+            echo '    if kubectl get svc hubble-relay -n kube-system >/dev/null 2>&1; then'
+            echo '        nohup kubectl port-forward -n kube-system service/hubble-relay 4245:80 >/tmp/hubble-relay-port-forward.log 2>&1 </dev/null &'
+            echo '    fi'
+            echo 'fi'
+            echo 'if [ -f /usr/local/share/ca-certificates/mitmproxy-ca.crt ]; then'
+            echo '    export NODE_EXTRA_CA_CERTS="/usr/local/share/ca-certificates/mitmproxy-ca.crt"'
+            echo '    export NODE_USE_SYSTEM_CA="1"'
+            echo 'fi'
+            echo ""
+            echo "# On-demand autostart: if the Windows proxy isn't listening, start it."
+            echo "_wsl_proxy_host=\$(printf '%s' \"$url\" | sed -E 's#^https?://##; s#:[0-9]+\$##; s#/.*\$##')"
+            echo "_wsl_proxy_port=\$(printf '%s' \"$url\" | sed -E 's#^.*:([0-9]+).*#\1#')"
+            echo "if ! timeout 2 bash -c \"echo > /dev/tcp/\$_wsl_proxy_host/\$_wsl_proxy_port\" 2>/dev/null; then"
+            echo "    echo \"[wsl-proxy] proxy at $url not reachable — starting Windows-side mitmdump...\""
+            # NOTE: the path is deliberately literal (no $ / command
+            # substitution): wsl.exe eats $var and bash eats $$ before pwsh
+            # ever sees them, and pwsh's -File rejects UNC/tilde paths —
+            # but -Command with a double-quoted "~/.config/wsl/..." expands
+            # ~ correctly. The manager copy is deployed below to that path.
+            echo "    pwsh.exe -NoProfile -ExecutionPolicy Bypass -Command \"& '~/.config/wsl/wsl_proxy_autostart.ps1'\" >/dev/null 2>&1 || echo '[wsl-proxy] WARNING: could not start the Windows proxy' >&2"
+            echo "fi"
+            echo "unset _wsl_proxy_host _wsl_proxy_port"
+        } > "$wslproxy_hook"
+        ensure_bashrc_hook
+        # Deploy the Windows-side manager + autostart launcher where pwsh.exe
+        # can launch them (a copy under the Windows profile keeps the repo
+        # layout from mattering at runtime).
+        local ps1_src
+        for ps1_src in "$script_dir/wsl_proxy.ps1" "$script_dir/wsl_proxy_autostart.ps1"; do
+            local base; base="$(basename "$ps1_src")"
+            local dst="${win_proxy_ps1%/*}/$base"
+            if [ -f "$ps1_src" ] && [ ! -f "$dst" ]; then
+                cp "$ps1_src" "$dst"
+                echo "[wsl-proxy] deployed Windows copy: $dst"
+            fi
+        done
     fi
 
     # 4. apt: route through the proxy (apt ignores shell env for https sources
@@ -200,9 +293,12 @@ EOF
 teardown() {
     echo "[wsl-proxy] removing proxy configuration (mode=unset)"
     if [ "$_mode" = "apply" ]; then
+        rm -f "$wslproxy_hook"
+        remove_bashrc_hook
         sudo rm -f /etc/profile.d/wsl-proxy.sh
         sudo rm -f /etc/apt/apt.conf.d/99wslproxy
         sudo rm -f /etc/systemd/system/docker.service.d/proxy.conf
+        unset HUBBLE_SERVER
         if command -v systemctl >/dev/null 2>&1; then
             sudo systemctl daemon-reload 2>/dev/null || true
             sudo systemctl restart docker 2>/dev/null || true

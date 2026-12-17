@@ -278,7 +278,8 @@ if ($PSBoundParameters.ContainsKey('Proxy') -or $PSBoundParameters.ContainsKey('
     }
     if (-not $ProxyModeResolved) { $ProxyModeResolved = "loopback" }
 }
-$Proxy = $ProxyModeResolved
+# NOTE: cannot reassign $Proxy here — it's a [switch]; the resolved mode lives
+# in $ProxyModeResolved (used for the distro-side --mode argument below).
 
 # --- WSL2 TCP-corruption workaround proxy (microsoft/WSL#42049) ---
 # 'loopback': run mitmproxy on the Windows host and point WSL's
@@ -291,7 +292,8 @@ if (-not $ProxyModeResolved) {
 } elseif (-not (Test-Path $proxyScript)) {
     Write-Host "[PROXY] wsl_proxy.ps1 not found at $proxyScript — skipping" -ForegroundColor Yellow
 } else {
-    if ($Proxy -eq "loopback") {
+    # NOTE: compare $ProxyModeResolved (string), not $Proxy (a [switch]).
+    if ($ProxyModeResolved -eq "loopback") {
         & $proxyScript -Action start
     } else {
         & $proxyScript -Action stop

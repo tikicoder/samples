@@ -281,7 +281,8 @@ if ($PSBoundParameters.ContainsKey('Proxy') -or $PSBoundParameters.ContainsKey('
     }
     if (-not $ProxyModeResolved) { $ProxyModeResolved = "loopback" }
 }
-$Proxy = $ProxyModeResolved
+# NOTE: cannot reassign $Proxy here — it's a [switch]; the resolved mode lives
+# in $ProxyModeResolved (used for the distro-side --mode argument below).
 
 # --- WSL2 TCP-corruption workaround proxy (microsoft/WSL#42049) ---
 # Runs AFTER base_init.sh (which needs the proxy for its own apt/downloads
@@ -294,22 +295,23 @@ if (-not $ProxyModeResolved) {
 } elseif (-not (Test-Path $proxyScript)) {
     Write-Host "[PROXY] setup_wsl_proxy.sh not found at $proxyScript — skipping" -ForegroundColor Yellow
 } else {
-    # Convert the Windows path to a WSL path and run it in the distro.
-    # NOTE: wsl.exe writes UTF-16LE to stdout, so strip NUL bytes before
-    # using the result as a path (previous runs failed with "could not
-    # resolve distro path" because of embedded NULs).
-    $proxyScriptWsl = (wsl.exe -d $distroName -- wslpath -a "$proxyScript" 2>$null) -replace "`0", ""
-    $proxyScriptWsl = ($proxyScriptWsl | Select-Object -First 1).Trim()
-    if ($LASTEXITCODE -eq 0 -and $proxyScriptWsl) {
-        wsl -d $distroName bash $proxyScriptWsl "$dryRunArg" "--mode=$Proxy"
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warning "wsl proxy setup reported failure (mode=$Proxy) — continuing; downloads may be flaky"
+    if ($ProxyModeResolved -eq "loopback") {
+        $windowsProxyManager = Join-Path $scriptPath_init_mainset "..\..\general\wsl\scripts\wsl_proxy.ps1"
+        if (Test-Path $windowsProxyManager) {
+            & pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $windowsProxyManager -Action start
+        } else {
+            Write-Warning "Windows proxy manager not found at $windowsProxyManager"
         }
-    } else {
-        Write-Warning "could not resolve distro path for setup_wsl_proxy.sh — proxy mode=$Proxy not applied"
     }
-} else {
-    Write-Host "[PROXY] setup_wsl_proxy.sh not found at $proxyScript — skipping" -ForegroundColor Yellow
+
+    # Ensure-TempDirectory-Populated already deployed this script into the
+    # distro. Using that stable /tmp path avoids UNC/wslpath/drive-mount
+    # conversions, which produced paths such as C:Usersrtshadow/WSL/Ubuntu.
+    $proxyScriptWsl = "$($general_defaults.tmp_directory)/setup_wsl_proxy.sh"
+    wsl -d $distroName bash "$proxyScriptWsl" "$dryRunArg" "--mode=$ProxyModeResolved"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "wsl proxy setup reported failure (mode=$ProxyModeResolved) — continuing; downloads may be flaky"
+    }
 }
 
 # --- Deploy /etc/wsl.conf (idempotent with key-level merge using shared helper) ---

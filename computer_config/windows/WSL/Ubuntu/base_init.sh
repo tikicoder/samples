@@ -103,7 +103,7 @@ EOF
   # Optional: if "Hash Sum mismatch" persists on specific large packages (a
   # TLS-inspecting proxy corrupting downloads), point apt at a nearby mirror:
   #   sudo sed -i 's|http://archive.ubuntu.com/ubuntu|http://<your-mirror>/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
-  #   sudo apt update
+  #   sudo apt-get update
 fi
 
 # --- IPv4 preference for outbound connections ---
@@ -130,11 +130,17 @@ if [ -f "${HOME}/.local/config/wsl-proxy.env" ]; then
     export HTTP_PROXY="$WSL_PROXY_URL" HTTPS_PROXY="$WSL_PROXY_URL"
     export no_proxy="localhost,127.0.0.1,::1,169.254.169.254"
     export NO_PROXY="$no_proxy"
+    export HUBBLE_SERVER="localhost:4245"
+    if [ -f /usr/local/share/ca-certificates/mitmproxy-ca.crt ]; then
+      export NODE_EXTRA_CA_CERTS="/usr/local/share/ca-certificates/mitmproxy-ca.crt"
+      export NODE_USE_SYSTEM_CA="1"
+    fi
     echo "[wsl-proxy] loaded existing proxy config from state file ($WSL_PROXY_URL)"
   fi
 fi
 
-sudo apt update
+# Run the base init steps (idempotent — each step checks for existing state)
+sudo apt-get update
 
 cd ~
 if [ -f "${general_tmp_dir}/disable_sudo_pass.sh" ]; then

@@ -108,7 +108,7 @@ if [ "$_mode" = "apply" ]; then
     curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | sudo gpg --dearmor -o /usr/share/keyrings/microsoft-edge.gpg
     echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-edge.gpg] https://packages.microsoft.com/repos/edge stable main" | sudo tee /etc/apt/sources.list.d/microsoft-edge.list > /dev/null
   fi
-  dr sudo apt update
+  dr sudo apt-get update
   dr sudo apt install -y microsoft-edge-stable
 fi
 
