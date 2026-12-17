@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 # ============================================================
 # Dry-run support: default is safe (no changes)
@@ -82,16 +83,29 @@ if [ -f "${HOME}/.local/python/bin/activate" ]; then
     source "${HOME}/.local/python/bin/activate"
 fi
 
-tmp_directory=$1
+tmp_directory=$general_tmp_dir
 
-mkdir -p "$tmp_directory"
-work_dir=$(mktemp -d "${tmp_directory%/}/4_apps_with_gui.XXXXXX")
+if ! mkdir -p -- "$tmp_directory"; then
+  echo "[4_apps_with_gui] ERROR: could not create temporary directory: $tmp_directory" >&2
+  exit 1
+fi
+work_dir=$(mktemp -d -- "${tmp_directory%/}/4_apps_with_gui.XXXXXX") || {
+  echo "[4_apps_with_gui] ERROR: could not create a temporary work directory under $tmp_directory" >&2
+  exit 1
+}
+if [ -z "$work_dir" ] || [ ! -d "$work_dir" ]; then
+  echo "[4_apps_with_gui] ERROR: temporary work directory was not created: $work_dir" >&2
+  exit 1
+fi
 cleanup() {
   rm -rf -- "$work_dir"
 }
 trap cleanup EXIT
 
-pushd "$work_dir" >/dev/null
+if ! pushd "$work_dir" >/dev/null; then
+  echo "[4_apps_with_gui] ERROR: could not enter temporary work directory: $work_dir" >&2
+  exit 1
+fi
 
 # --- apt hardening and package refresh ---
 export DEBIAN_FRONTEND=noninteractive
@@ -104,8 +118,10 @@ chrome_deb="$work_dir/google-chrome-stable.deb"
 chrome_installed_version=$(dpkg-query -W -f='${Version}' google-chrome-stable 2>/dev/null || true)
 if ! wget -q --show-progress -O "$chrome_deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; then
   echo "[chrome] ERROR: failed to download Google Chrome package" >&2
+  exit 1
 elif ! dpkg-deb --info "$chrome_deb" >/dev/null 2>&1; then
   echo "[chrome] ERROR: downloaded Google Chrome package is invalid" >&2
+  exit 1
 else
   chrome_candidate_version=$(dpkg-deb -f "$chrome_deb" Version)
   if [ -z "$chrome_installed_version" ] || dpkg --compare-versions "$chrome_candidate_version" gt "$chrome_installed_version"; then
@@ -127,6 +143,7 @@ if [ ! -s "$edge_keyring" ]; then
   else
     rm -f "$edge_key_tmp"
     echo "[edge] ERROR: failed to install Microsoft signing key" >&2
+    exit 1
   fi
 fi
 edge_source_line="deb [arch=amd64 signed-by=${edge_keyring}] https://packages.microsoft.com/repos/edge stable main"
@@ -161,9 +178,11 @@ if [ "$_mode" = "apply" ]; then
         sudo apt install -f -y "/tmp/github-release/freelens/${freelens_binary}"
       else
         echo "[freelens] ERROR: failed to download ${freelens_tag}" >&2
+        exit 1
       fi
     fi
   else
     echo "[freelens] ERROR: could not resolve latest release" >&2
+    exit 1
   fi
 fi

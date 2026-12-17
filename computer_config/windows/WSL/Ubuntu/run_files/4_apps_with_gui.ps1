@@ -31,8 +31,17 @@ if (-not $Apply.IsPresent) {
     Copy-item -Force -Path $(Join-Path -Path $scriptPath_init -ChildPath "$($app_name).sh" ) -Destination "\\wsl$\$($general_defaults.main_distro)$($general_defaults.tmp_directory)\$($app_name).sh"
 
     $modeArg = if ($Apply.IsPresent) { "--apply" } else { "--dry-run" }
-wsl -d $general_defaults.main_distro bash "'$($general_defaults.tmp_directory)/$($app_name).sh'" "$modeArg" "'$($general_defaults.tmp_directory)'"
-    wsl -d $general_defaults.main_distro rm "$($general_defaults.tmp_directory)/$($app_name).sh"
+    $scriptExitCode = 0
+    try {
+        wsl -d $general_defaults.main_distro bash "'$($general_defaults.tmp_directory)/$($app_name).sh'" "$modeArg" "'$($general_defaults.tmp_directory)'"
+        $scriptExitCode = $LASTEXITCODE
+    } finally {
+        wsl -d $general_defaults.main_distro rm -f -- "$($general_defaults.tmp_directory)/$($app_name).sh"
+    }
+
+    if ($scriptExitCode -ne 0) {
+        throw "[4_apps_with_gui] Shell script failed with exit code $scriptExitCode"
+    }
 
     Write-Host "[4_apps_with_gui] Complete" -ForegroundColor Gray
 }
