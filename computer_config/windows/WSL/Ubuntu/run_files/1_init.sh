@@ -619,6 +619,33 @@ fi
 if $_k8s_repo_updated; then dr sudo apt-get update; fi
 apt_install_missing kubectl
 
+# Helm is used by Radius and other Kubernetes setup steps. Install the upstream
+# release only when the CLI is absent; do not overwrite a user-managed install.
+echo "helm"
+if [ "$_mode" = "apply" ]; then
+  if command -v helm >/dev/null 2>&1; then
+    echo "[helm] already installed: $(helm version --short 2>/dev/null || command -v helm)"
+  else
+    _helm_version=$(resolve_github_version "helm" "helm" "latest") || _helm_version=""
+    _helm_arch=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/' -e 's/armv7l/arm/')
+    if [ -n "$_helm_version" ] && [ "$_helm_arch" != "$(uname -m)" ]; then
+      _helm_tmp=$(mktemp -d)
+      if verified_download "https://get.helm.sh/helm-${_helm_version}-linux-${_helm_arch}.tar.gz" "$_helm_tmp/helm.tar.gz" 5 \
+        && tar -xzf "$_helm_tmp/helm.tar.gz" -C "$_helm_tmp" \
+        && sudo install -m 755 "$_helm_tmp/linux-${_helm_arch}/helm" /usr/local/bin/helm; then
+        echo "[helm] installed ${_helm_version}"
+      else
+        echo "[helm] ERROR: failed to install Helm ${_helm_version}" >&2
+      fi
+      rm -rf "$_helm_tmp"
+    else
+      echo "[helm] ERROR: could not resolve Helm version or unsupported architecture: $(uname -m)" >&2
+    fi
+  fi
+else
+  echo "[DRY RUN] Would install Helm if it is missing"
+fi
+
 # kind — run local Kubernetes clusters using Docker containers
 # Official install: https://kind.sigs.k8s.io/docs/user/quick-start/
 # _kind_setup_done=true when this run performed kind setup that was NOT
@@ -1344,11 +1371,3 @@ if [ "$_mode" = "apply" ]; then
 fi
 
 popd
-
-# --- Ollama alias (Windows host path) ---
-ollama_path="/mnt/c/Users/$USER/AppData/Local/Programs/Ollama/ollama.exe"
-if [ -f "$ollama_path" ] && ! grep -q "^alias ollama=" "${user_aliases}" 2>/dev/null; then
-  dr echo "" >> "${user_aliases}"
-  dr echo "alias ollama='${ollama_path}'" >> "${user_aliases}"
-  echo "Ollama alias added to ${user_aliases}"
-fi

@@ -8,7 +8,7 @@
 # --- Intent Summary (printed before admin/dry-run checks) ---
 Write-Host "`n[3_general_config] Actions:" -ForegroundColor Cyan
 $actions = @(
-    "Apply general WSL system configuration settings"
+    "No general WSL configuration actions are currently defined"
 )
 foreach ($a in $actions) {
     Write-Host "  - $a"
@@ -20,11 +20,4 @@ if (-not $Apply.IsPresent) {
     exit 0
 }
 
-# --- Actions (apply mode only) ---
-$scriptPath_init = split-path -parent $MyInvocation.MyCommand.Definition
-. "$(Join-Path -Path $scriptPath_init -ChildPath "..\general\defaults.ps1")"
-. "$(Join-Path -Path $scriptPath_init -ChildPath "..\..\..\general\wsl\runscript_default.ps1")"
-
-# TODO: Add actual configuration commands here when ready.
-
-Write-Host "[3_general_config] Complete" -ForegroundColor Gray
+Write-Host "[3_general_config] No configuration changes to apply." -ForegroundColor Gray

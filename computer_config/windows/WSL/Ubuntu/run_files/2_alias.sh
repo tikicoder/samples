@@ -107,60 +107,60 @@ fi
 # Allow GITHUB_USERNAME to be overridden (defaults to tikicoder)
 github_user="${GITHUB_USERNAME:-tikicoder}"
 
-if [ ! $(command -v "gh") ]; then
-  if [ $(grep -ic "alias ghtikiauth='gh auth switch -u ${github_user};gh auth setup-git'" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias ghtikiauth='gh auth switch -u ${github_user};gh auth setup-git'" >> "${user_aliases}"
-    dr echo "alias gittikiauth=ghtikiauth" >> "${user_aliases}"
-  fi
-  if [ $(grep -ic "alias ghtiki='gh auth switch -u ${github_user};gh auth setup-git;gh'" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias ghtiki='gh auth switch -u ${github_user};gh auth setup-git;gh'" >> "${user_aliases}"
-  fi
-  if [ $(grep -ic "alias gittiki='gh auth switch -u ${github_user};gh auth setup-git;git'" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias gittiki='gh auth switch -u ${github_user};gh auth setup-git;git'" >> "${user_aliases}"
-  fi
-fi
+set_conditional_alias() {
+  local alias_name="$1" command_name="$2" definition="$3"
+  local begin="# BEGIN managed alias: ${alias_name}"
+  local end="# END managed alias: ${alias_name}"
+  local condition
 
-
-if [ ! $(command -v "terraform") ]; then
-  if [ $(grep -ic "alias tf=terraform" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias tf=terraform" >> "${user_aliases}"
+  if [[ "$command_name" = /* ]]; then
+    condition="[ -f '${command_name}' ]"
+  else
+    condition="command -v '${command_name}' >/dev/null 2>&1"
   fi
-fi
-# The `k` alias is useful regardless of whether kubectl is installed yet —
-# the guard previously inverted this (only added it when kubectl was MISSING).
-if [ $(grep -ic "alias k=kubectl" "${user_aliases}" ) -lt 1  ]; then
-  dr echo "alias k=kubectl" >> "${user_aliases}"
-fi
+
+  if [ "$_mode" != "apply" ]; then
+    echo "[DRY RUN] Would ensure '${alias_name}' is guarded by: ${condition}"
+    return
+  fi
+
+  local tmp_file
+  tmp_file=$(mktemp)
+  awk -v begin="$begin" -v end="$end" -v legacy="alias ${alias_name}=" '
+    $0 == begin { skip = 1; next }
+    $0 == end { skip = 0; next }
+    !skip && index($0, legacy) != 1 { print }
+  ' "$user_aliases" > "$tmp_file"
+  mv "$tmp_file" "$user_aliases"
+  {
+    printf '%s\n' "$begin"
+    printf 'if %s; then\n' "$condition"
+    printf '  %s\n' "$definition"
+    printf 'fi\n'
+    printf '%s\n' "$end"
+  } >> "$user_aliases"
+}
+
+set_conditional_alias ghtikiauth gh "alias ghtikiauth='gh auth switch -u ${github_user};gh auth setup-git'"
+set_conditional_alias gittikiauth gh "alias gittikiauth=ghtikiauth"
+set_conditional_alias ghtiki gh "alias ghtiki='gh auth switch -u ${github_user};gh auth setup-git;gh'"
+set_conditional_alias gittiki gh "alias gittiki='gh auth switch -u ${github_user};gh auth setup-git;git'"
+set_conditional_alias tf terraform "alias tf=terraform"
+set_conditional_alias k kubectl "alias k=kubectl"
 # `kubectl ctx` / `k ctx` context switching — provided by the kubectx krew plugin
 # (krew plugins are invoked as `kubectl <plugin>`, so this works with or without the k alias).
-if [ $(command -v "kubectl") ] && [ $(command -v krew 2>/dev/null || command -v "${HOME}/.krew/bin/krew" 2>/dev/null) ]; then
+if command -v kubectl >/dev/null 2>&1 && { command -v krew >/dev/null 2>&1 || [ -x "${HOME}/.krew/bin/krew" ]; }; then
   if ! kubectl ctx &>/dev/null 2>&1 && ! krew ctx &>/dev/null 2>&1; then
     dr krew install ctx 2>/dev/null || echo "[alias] krew 'ctx' plugin install skipped (offline or unavailable)" >&2
   fi
 fi
-# kubectx + kubens: convenient aliases for cluster/context switching (installed as separate binaries)
-if [ $(command -v "kubectl") ] && [ $(command -v "kubectx") ]; then
-  if [ $(grep -ic "alias kctx=kubectx" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias kctx=kubectx" >> "${user_aliases}"
-  fi
-fi
-if [ $(command -v "kubectl") ] && [ $(command -v "kubens") ]; then
-  if [ $(grep -ic "alias knsv=kubens" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias knsv=kubens" >> "${user_aliases}"
-  fi
-fi
-if [ ! $(command -v "microsoft-edge") ]; then
-  if [ $(grep -ic "ie-edge=" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias ie-edge='2>/dev/null 1>&2 microsoft-edge --enable-unsafe-swiftshader &'" >> "${user_aliases}"
-  fi
-fi
-if [ ! $(command -v "google-chrome") ]; then
-  if [ $(grep -ic "chrome-google=" "${user_aliases}" ) -lt 1  ]; then
-    dr echo "alias chrome-google='2>/dev/null 1>&2 google-chrome --disable-gpu &'" >> "${user_aliases}"
-  fi
-fi
-dr echo "" >> "${user_aliases}"
+set_conditional_alias kctx kubectx "alias kctx=kubectx"
+set_conditional_alias knsv kubens "alias knsv=kubens"
+set_conditional_alias ie-edge microsoft-edge "alias ie-edge='2>/dev/null 1>&2 microsoft-edge --enable-unsafe-swiftshader &'"
+set_conditional_alias chrome-google google-chrome "alias chrome-google='2>/dev/null 1>&2 google-chrome --disable-gpu &'"
 
+ollama_path="/mnt/c/Users/$USER/AppData/Local/Programs/Ollama/ollama.exe"
+set_conditional_alias ollama "$ollama_path" "alias ollama='${ollama_path}'"
 . "$user_home/.bashrc"
 . "$user_home/.bashrc_alias"
 
@@ -171,4 +171,3 @@ fi
 
 
 popd
-

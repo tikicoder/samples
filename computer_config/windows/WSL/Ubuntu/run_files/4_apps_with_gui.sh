@@ -47,10 +47,6 @@ for _cand in \
 done
 if [ -n "$_sh_common" ]; then . "$_sh_common"; fi
 
-# --- apt hardening (modern stance) ---
-export DEBIAN_FRONTEND=noninteractive
-sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
-
 # Helper: print what would happen in dry-run, or execute the command
 # Dry-run helper. In dry-run mode this ONLY prints to the terminal (via a
 # dedicated fd 3 below) and never writes to stdout, so constructs like
@@ -64,7 +60,14 @@ else
 fi
 
 if [ "$_mode" = "dry-run" ]; then
-    echo "[DRY RUN] 4_apps_with_gui.sh: no changes will be written."
+    cat <<'EOF'
+[DRY RUN] 4_apps_with_gui.sh: no changes will be written.
+  - Refresh apt package lists
+  - Install missing GUI packages
+  - Install or update Google Chrome and Microsoft Edge
+  - Install or update Freelens
+EOF
+    exit 0
 fi
 
 full_path=$(realpath $0)
@@ -81,42 +84,59 @@ fi
 
 tmp_directory=$1
 
-mkdir -p $tmp_directory
-pushd $tmp_directory
+mkdir -p "$tmp_directory"
+work_dir=$(mktemp -d "${tmp_directory%/}/4_apps_with_gui.XXXXXX")
+cleanup() {
+  rm -rf -- "$work_dir"
+}
+trap cleanup EXIT
 
-dr sudo apt install -y gnome-text-editor gedit gimp nautilus vlc x11-apps gtk2-engines-pixbuf
+pushd "$work_dir" >/dev/null
 
-mkdir chrome
-pushd chrome
+# --- apt hardening and package refresh ---
+export DEBIAN_FRONTEND=noninteractive
+sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
+
+sudo apt install -y gnome-text-editor gedit gimp nautilus vlc x11-apps gtk2-engines-pixbuf
 
 # https://github.com/microsoft/wslg#install-and-run-gui-apps
-dr sudo wget -O browser.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-if [ "$_mode" = "apply" ]; then
-  dr sudo apt install -f -y ./browser.deb
+chrome_deb="$work_dir/google-chrome-stable.deb"
+chrome_installed_version=$(dpkg-query -W -f='${Version}' google-chrome-stable 2>/dev/null || true)
+if ! wget -q --show-progress -O "$chrome_deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; then
+  echo "[chrome] ERROR: failed to download Google Chrome package" >&2
+elif ! dpkg-deb --info "$chrome_deb" >/dev/null 2>&1; then
+  echo "[chrome] ERROR: downloaded Google Chrome package is invalid" >&2
+else
+  chrome_candidate_version=$(dpkg-deb -f "$chrome_deb" Version)
+  if [ -z "$chrome_installed_version" ] || dpkg --compare-versions "$chrome_candidate_version" gt "$chrome_installed_version"; then
+    sudo apt install -f -y "$chrome_deb"
+  else
+    echo "[chrome] already at current version ($chrome_installed_version) — skipping install"
+  fi
 fi
-
-popd
-rm -Rf chrome
-
-mkdir edge
-pushd edge
 
 ## Microsoft Edge Stable Browser — use the official repo method so the version
 ## is never pinned in this script (a hardcoded pool URL 404s when MS rotates).
-if [ "$_mode" = "apply" ]; then
-  if ! grep -rqs 'packages.microsoft.com/repos/edge' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
-    curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | sudo gpg --dearmor -o /usr/share/keyrings/microsoft-edge.gpg
-    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-edge.gpg] https://packages.microsoft.com/repos/edge stable main" | sudo tee /etc/apt/sources.list.d/microsoft-edge.list > /dev/null
+edge_keyring="/usr/share/keyrings/microsoft-edge.gpg"
+edge_source="/etc/apt/sources.list.d/microsoft-edge.list"
+if [ ! -s "$edge_keyring" ]; then
+  edge_key_tmp=$(mktemp)
+  if curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --max-time 120 https://packages.microsoft.com/keys/microsoft.asc -o "$edge_key_tmp" \
+    && sudo gpg --dearmor --yes -o "$edge_keyring" "$edge_key_tmp"; then
+    rm -f "$edge_key_tmp"
+  else
+    rm -f "$edge_key_tmp"
+    echo "[edge] ERROR: failed to install Microsoft signing key" >&2
   fi
-  dr sudo apt-get update
-  dr sudo apt install -y microsoft-edge-stable
 fi
-
-popd
-rm -Rf edge
-
-
-popd
+edge_source_line="deb [arch=amd64 signed-by=${edge_keyring}] https://packages.microsoft.com/repos/edge stable main"
+if [ -s "$edge_keyring" ] && { [ ! -f "$edge_source" ] || ! grep -Fxq "$edge_source_line" "$edge_source"; }; then
+  printf '%s\n' "$edge_source_line" | sudo tee "$edge_source" >/dev/null
+  sudo apt -o Acquire::Retries=5 -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
+fi
+if [ -s "$edge_keyring" ] && [ -f "$edge_source" ]; then
+  sudo apt install -y microsoft-edge-stable
+fi
 
 # NOTE: the commercial "lens" apt repo (k8slens.dev, Mirantis) is intentionally
 # NOT configured — Lens went paid/enterprise after the Mirantis acquisition and
@@ -131,9 +151,19 @@ echo "freelens"
 if [ "$_mode" = "apply" ]; then
   freelens_tag=$(resolve_github_version "freelensapp" "freelens" "latest") || freelens_tag=""
   if [ -n "$freelens_tag" ]; then
-    freelens_binary="Freelens-${freelens_tag#v}-linux-amd64.deb"
-    if download_release_github "freelensapp" "freelens" "${freelens_binary}" "${freelens_tag}"; then
-      sudo apt install -f -y "/tmp/github-release/freelens/${freelens_binary}"
+    freelens_version="${freelens_tag#v}"
+    freelens_installed_version=$(dpkg-query -W -f='${Version}' freelens 2>/dev/null || true)
+    if [ -n "$freelens_installed_version" ] && dpkg --compare-versions "$freelens_installed_version" ge "$freelens_version"; then
+      echo "[freelens] already at ${freelens_installed_version} — skipping install"
+    else
+      freelens_binary="Freelens-${freelens_version}-linux-amd64.deb"
+      if download_release_github "freelensapp" "freelens" "${freelens_binary}" "${freelens_tag}"; then
+        sudo apt install -f -y "/tmp/github-release/freelens/${freelens_binary}"
+      else
+        echo "[freelens] ERROR: failed to download ${freelens_tag}" >&2
+      fi
     fi
+  else
+    echo "[freelens] ERROR: could not resolve latest release" >&2
   fi
 fi
