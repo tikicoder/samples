@@ -214,31 +214,69 @@ setup_loopback() {
             echo '    export NODE_USE_SYSTEM_CA="1"'
             echo 'fi'
             echo ""
-            echo "# On-demand autostart: if the Windows proxy isn't listening, start it."
+            echo "# On-demand autostart. The hook runs on EVERY interactive shell, so"
+            echo "# autostarting inline would block shell startup for up to a minute"
+            echo "# whenever the proxy is down (Windows reboot, mitmdump crash, first"
+            echo "# run) — which feels exactly like a hung shell. Instead the check is"
+            echo "# instant and any start work is deferred to a background subshell"
+            echo "# that disowns itself, so the prompt always appears immediately."
             echo "_wsl_proxy_host=\$(printf '%s' \"$url\" | sed -E 's#^https?://##; s#:[0-9]+\$##; s#/.*\$##')"
             echo "_wsl_proxy_port=\$(printf '%s' \"$url\" | sed -E 's#^.*:([0-9]+).*#\1#')"
-            echo "if ! timeout 2 bash -c \"echo > /dev/tcp/\$_wsl_proxy_host/\$_wsl_proxy_port\" 2>/dev/null; then"
-            echo "    echo \"[wsl-proxy] proxy at $url not reachable — starting Windows-side mitmdump...\""
-            # NOTE: the path is deliberately literal (no $ / command
-            # substitution): wsl.exe eats $var and bash eats $$ before pwsh
-            # ever sees them, and pwsh's -File rejects UNC/tilde paths —
-            # but -Command with a double-quoted "~/.config/wsl/..." expands
-            # ~ correctly. The manager copy is deployed below to that path.
-            echo "    pwsh.exe -NoProfile -ExecutionPolicy Bypass -Command \"& '~/.config/wsl/wsl_proxy_autostart.ps1'\" >/dev/null 2>&1 || echo '[wsl-proxy] WARNING: could not start the Windows proxy' >&2"
+            echo "_wsl_proxy_up() { timeout 2 bash -c \"echo > /dev/tcp/\$_wsl_proxy_host/\$_wsl_proxy_port\" 2>/dev/null; }"
+            echo "# Background subshell: if the proxy isn't answering, autostart it on"
+            echo "# the Windows side, then poll until reachable. Progress goes to"
+            echo "# /tmp/wsl-proxy-autostart.log (tail -f that for details)."
+            echo "_wsl_proxy_up || echo \"[wsl-proxy] proxy at $url not reachable — autostarting Windows-side mitmdump in the background (first run can take a minute); this shell continues without it (tail -f /tmp/wsl-proxy-autostart.log for progress)\""
+            echo "( _wsl_proxy_up || {"
+            echo "    # NOTE: the path is deliberately literal (no $ / command"
+            echo "    # substitution): wsl.exe eats \$var and bash eats \$\$ before pwsh"
+            echo "    # ever sees them, and pwsh's -File rejects UNC/tilde paths —"
+            echo "    # but -Command with a double-quoted \"~/.config/wsl/...\" expands"
+            echo "    # ~ correctly. The manager copy is deployed below to that path."
+            echo "    # Output intentionally not redirected to /dev/null: progress"
+            echo "    # (install/start/ready) is visible instead of a silent hang."
+            echo "    if pwsh.exe -NoProfile -ExecutionPolicy Bypass -Command \"& '~/.config/wsl/wsl_proxy_autostart.ps1'\"; then"
+            echo "        for _wsl_i in 1 2 3 4 5 6 7 8 9 10 11 12; do"
+            echo "            if _wsl_proxy_up; then echo '[wsl-proxy] proxy is up'; break; fi"
+            echo "            sleep 5"
+            echo "        done"
+            echo "        unset _wsl_i"
+            echo "        if ! _wsl_proxy_up; then echo '[wsl-proxy] WARNING: still not reachable after 60s — check %USERPROFILE%\\.config\\wsl\\mitmdump.err.log' >&2; fi"
+            echo "    else"
+            echo "        echo '[wsl-proxy] WARNING: could not start the Windows proxy — see %USERPROFILE%\\.config\\wsl\\mitmdump.err.log' >&2"
+            echo "    fi"
+            echo "} ) </dev/null >>/tmp/wsl-proxy-autostart.log 2>&1 & disown 2>/dev/null"
+            echo "unset _wsl_proxy_host _wsl_proxy_port _wsl_proxy_up"
+            echo "# Keep this session briefly alive: wsl.exe shuts the distro down once"
+            echo "# its last shell exits, killing the background autostart above. In a"
+            echo "# terminal we wait for the autostart at each prompt (so the proxy is"
+            echo "# restored quickly). In a non-terminal context (scripts, CI, wsl.exe"
+            echo "# from another process) a terminal wait would hang — instead we"
+            echo "# linger ~10s so the distro stays up long enough for the autostart"
+            echo "# to complete; if the distro does go down, the next interactive"
+            echo "# shell notices and restarts it. Non-interactive shells skip both."
+            echo "_wsl_proxy_bg() { jobs -p 2>/dev/null | while read -r _wsl_p; do kill -0 \"\$_wsl_p\" 2>/dev/null && return 0; done; return 1; }"
+            echo "if [ -t 0 ] && [ -t 1 ]; then"
+            echo "    trap 'if _wsl_proxy_bg; then echo \"[wsl-proxy] waiting for background autostart to finish... (tail -f /tmp/wsl-proxy-autostart.log for details)\"; while _wsl_proxy_bg; do sleep 2; done; fi' DEBUG"
+            echo "else"
+            echo "    sleep 10  # linger so wsl.exe keeps the distro up while autostart runs"
             echo "fi"
-            echo "unset _wsl_proxy_host _wsl_proxy_port"
         } > "$wslproxy_hook"
         ensure_bashrc_hook
         # Deploy the Windows-side manager + autostart launcher where pwsh.exe
         # can launch them (a copy under the Windows profile keeps the repo
-        # layout from mattering at runtime).
+        # layout from mattering at runtime). Copy unconditionally when the
+        # repo copy is newer, so bug fixes here actually reach the deployed
+        # copies (the old copy-if-missing left stale versions forever).
         local ps1_src
         for ps1_src in "$script_dir/wsl_proxy.ps1" "$script_dir/wsl_proxy_autostart.ps1"; do
             local base; base="$(basename "$ps1_src")"
             local dst="${win_proxy_ps1%/*}/$base"
-            if [ -f "$ps1_src" ] && [ ! -f "$dst" ]; then
-                cp "$ps1_src" "$dst"
-                echo "[wsl-proxy] deployed Windows copy: $dst"
+            if [ -f "$ps1_src" ]; then
+                if [ ! -f "$dst" ] || [ "$ps1_src" -nt "$dst" ]; then
+                    cp "$ps1_src" "$dst"
+                    echo "[wsl-proxy] deployed Windows copy: $dst"
+                fi
             fi
         done
     fi

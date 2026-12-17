@@ -44,7 +44,17 @@ function Install-Mitmproxy {
     $md = Get-Command mitmdump -ErrorAction SilentlyContinue
     if (-not $md) {
         Write-Host "[wsl-proxy] mitmdump not found — installing mitmproxy via pip..." -ForegroundColor Yellow
-        & python -m pip install --quiet --upgrade mitmproxy 2>&1 | Out-Null
+        # The distro-side setup (setup_wsl_proxy.sh) points pip at a proxy that
+        # is already running when this fires. Reuse it via %HTTPS_PROXY% so
+        # Windows' pip skips PyPI entirely (cached wheel => a no-op install).
+        # If the env var is absent/stale (direct connection), the proxy is not
+        # up anyway and there is nothing to reuse.
+        $pipProxyArgs = @()
+        if ($env:HTTPS_PROXY) {
+            $pipProxyArgs = @('--proxy', $env:HTTPS_PROXY)
+            Write-Host "[wsl-proxy] pip using proxy $($env:HTTPS_PROXY)" -ForegroundColor Gray
+        }
+        & python -m pip install --quiet --upgrade $pipProxyArgs mitmproxy 2>&1 | Out-Null
         $md = Get-Command mitmdump -ErrorAction SilentlyContinue
     }
     if (-not $md) {
@@ -71,6 +81,32 @@ function Test-ProxyRunning {
     } catch { return $false }
 }
 
+function Test-ProxyUsable {
+    # A listener can be up (TCP accept works) before mitmdump finished its
+    # first-run CA generation / proxy setup. Probe an actual HTTPS request
+    # through it: curl exit 0 (any HTTP status, even 401, verifies) means it
+    # tunnels traffic.
+    param([int]$Port, [int]$TimeoutSec = 30)
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            # -k on purpose: this probe only checks *function* — that the
+            # proxy accepts CONNECT and tunnels an HTTPS request. Verifying
+            # the CA here cannot work on Windows' schannel-backed curl: the
+            # self-signed mitmproxy CA is never revoked-checked satisfiably
+            # (exit 60 "revocation status unknown" even with --cacert pointing
+            # at mitmproxy-ca-cert.pem), making the probe fail forever and the
+            # warning a false alarm. Trusting the CA is the distro's job —
+            # setup_wsl_proxy.sh installs it into the distro trust store.
+            $null = & curl.exe -sk --max-time 5 `
+                -x "http://127.0.0.1:$Port" -o NUL https://quay.io/v2/ 2>$null
+            if ($LASTEXITCODE -eq 0) { return $true }
+        } catch { }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
+
 function Start-Proxy {
     $state = Get-ProxyState
     if (Test-ProxyRunning -State $state) {
@@ -91,20 +127,28 @@ function Start-Proxy {
         ) `
         -RedirectStandardError $mitmErrLog -RedirectStandardOutput $mitmOutLog
 
-    # Wait for the listener (mitmproxy generates its CA on first start)
-    $ok = $false
+    # Wait for a *usable* proxy: first the TCP listener, then a real HTTP
+    # round-trip through it (mitmproxy generates its CA on first start, which
+    # can take ~30s on a cold machine; a bare listener is not ready yet).
+    $listening = $false
     for ($i = 0; $i -lt 15; $i++) {
         Start-Sleep -Seconds 2
-        if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { $ok = $true; break }
+        if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { $listening = $true; break }
     }
-    if (-not $ok) {
+    if (-not $listening) {
         Write-Host "[wsl-proxy] ERROR: mitmdump did not start listening on $Port — see $mitmErrLog" -ForegroundColor Red
         exit 1
+    }
+    if (-not (Test-ProxyUsable -Port $Port -TimeoutSec 30)) {
+        Write-Host "[wsl-proxy] WARNING: port $Port is listening but not answering HTTP within 30s — see $mitmErrLog" -ForegroundColor Yellow
     }
 
     @{ pid = $proc.Id; port = $Port; started = (Get-Date).ToString("o") } |
         ConvertTo-Json | Set-Content -Path $stateFile -Encoding utf8
-    Write-Host "[wsl-proxy] ✅ mitmdump running (PID $($proc.Id), port $Port)" -ForegroundColor Green
+    # Plain ASCII "OK" instead of an emoji: pwsh launched via WSL interop
+    # mangles non-ASCII output in redirected logs ("?" shows up in the
+    # autostart log).
+    Write-Host "[wsl-proxy] OK: mitmdump running (PID $($proc.Id), port $Port)" -ForegroundColor Green
     Write-Host "[wsl-proxy] CA cert: $mitmDir\mitmproxy-ca-cert.pem (distro side must trust it)" -ForegroundColor Gray
 }
 
@@ -123,12 +167,17 @@ function Stop-Proxy {
 
 function Show-Status {
     $state = Get-ProxyState
-    if (Test-ProxyRunning -State $state) {
-        Write-Host "[wsl-proxy] RUNNING — PID $($state.Pid), port $($state.Port), started $($state.started)" -ForegroundColor Green
-        Write-Host "[wsl-proxy] verify from the distro: curl -x http://127.0.0.1:$($state.Port) https://quay.io/v2/ (expect HTTP 401)" -ForegroundColor Gray
-    } else {
+    if (-not (Test-ProxyRunning -State $state)) {
         Write-Host "[wsl-proxy] not running" -ForegroundColor Yellow
+        return
     }
+    Write-Host "[wsl-proxy] RUNNING — PID $($state.Pid), port $($state.Port), started $($state.started)" -ForegroundColor Green
+    if (Test-ProxyUsable -Port $state.Port -TimeoutSec 10) {
+        Write-Host "[wsl-proxy] HTTP probe: OK (proxy tunnels traffic)" -ForegroundColor Gray
+    } else {
+        Write-Host "[wsl-proxy] HTTP probe: FAILED — listener up but not answering; see $mitmErrLog" -ForegroundColor Yellow
+    }
+    Write-Host "[wsl-proxy] verify from the distro: curl -x http://127.0.0.1:$($state.Port) https://quay.io/v2/ (expect HTTP 401)" -ForegroundColor Gray
 }
 
 switch ($Action) {
