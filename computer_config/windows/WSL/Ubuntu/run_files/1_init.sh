@@ -1224,6 +1224,42 @@ else
   echo "[radius] No default cluster yet — rad CLI installed, deployment deferred"
 fi
 
+# --- Windows-side kubectl <-> kind bridge ---
+# kind exports its kubeconfig server as https://127.0.0.1:<api-port>. That
+# address is also reachable from the Windows host when WSL runs in mirrored
+# networking mode; in NAT mode you'd need the distro's eth0 IP (or a portproxy).
+#
+# kind rewrites ~/.kube/config's server port every time a cluster is deleted
+# and recreated. To keep Windows kubectl working across re-creations we export
+# a dedicated KUBECONFIG (only for interactive shells — scripts/CI keep
+# resolving the default path themselves) and refresh it on every run, since
+# rad init / cluster recreation can rewrite ~/.kube/config (e.g. adding
+# context overrides that the Windows copy may not have).
+_kube_default="${user_home}/.kube/config"
+_kube_kind="${user_home}/.kube/config-kind-default"
+if [ -f "$_kube_default" ]; then
+  dr cp "$_kube_default" "$_kube_kind"
+  echo "[kind] Refreshing dedicated Windows-bridge kubeconfig: $_kube_kind"
+  if [ "$_mode" = "apply" ]; then
+    cp "$_kube_default" "$_kube_kind"
+  fi
+fi
+
+_kube_bashrc_block="# BEGIN managed: kind kubeconfig for Windows kubectl
+if [ -f \"\${HOME}/.kube/config-kind-default\" ]; then
+  export KUBECONFIG=\"\${HOME}/.kube/config-kind-default\"
+fi
+# END managed: kind kubeconfig for Windows kubectl"
+if ! grep -q "BEGIN managed: kind kubeconfig" "$user_bash_file" 2>/dev/null; then
+  echo "[kind] Adding KUBECONFIG export to $user_bash_file"
+  if [ "$_mode" = "apply" ]; then
+    {
+      echo ""
+      echo "$_kube_bashrc_block"
+    } >> "$user_bash_file"
+  fi
+fi
+
 # https://github.com/Azure/kubectl-aks
 if [ "$_mode" = "apply" ]; then
   kubectl krew install aks 2>/dev/null || echo "[krew] 'aks' install skipped (offline or already installed)" >&2

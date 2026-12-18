@@ -17,6 +17,12 @@
     [Parameter(HelpMessage = "Override CPU processors (-1 = all cores).")]
     [string]$Processors = "",
 
+    [Parameter(HelpMessage = "Run only the step(s) with this number prefix (e.g. -Step 1 runs all 1_* files); or 'main' for just this script's setup. File names also accepted as partial matches. Runs all steps when omitted.")]
+    [string]$Step = "",
+
+    [Parameter(HelpMessage = "List available steps and exit.")]
+    [switch]$ListStep,
+
     [Parameter(HelpMessage = "Override swap size in GB (e.g., -Swap 8).")]
     [string]$Swap = "",
 
@@ -61,10 +67,194 @@ $scriptPath_init_mainset = split-path -parent $MyInvocation.MyCommand.Definition
 
 $is_dry_run = -not $Apply.IsPresent
 
-# Show help if requested
+# Show help if requested — a written summary is clearer than Get-Help's syntax dump
 if ($Help) {
-    Get-Help $MyInvocation.MyCommand.Definition -Detailed
+    Write-Host @"
+
+Computer Config — Windows workstation provisioning
+===================================================
+
+USAGE
+  .\main_init.ps1 [switches]
+  pwsh -NoProfile -ExecutionPolicy Bypass -Command "& '<path>\main_init.ps1' [switches]"
+
+RUN MODE
+  (default)           Dry run — shows intent summaries, makes no changes.
+  -Apply              Actually perform the actions.
+
+STEP SELECTION
+  -Step <n|name>      Run only the selected step(s):
+                        -Step 1        Runs every file with prefix '1_' (1_wsl).
+                        -Step winget   Partial name match (2_winget).
+                        -Step main     Only this script's own setup (proxy, .wslconfig).
+                      Multiple files sharing a number prefix all run together.
+                      Unknown step -> prints the step list and exits.
+  -ListStep           List all available steps and exit.
+
+SWITCHES
+  -Apply              Apply changes (otherwise dry run).
+  -Help               Show this help.
+  -Reset              Unregister the WSL distro and exit.
+  -Clean              Uninstall WSL and unregister all distros.
+  -Proxy              Configure the WSL TCP-corruption workaround proxy.
+
+OVERRIDES
+  -Memory <GB>        WSL memory override (e.g. 16).
+  -Processors <n>     WSL processor count override (e.g. 8).
+  -Swap <GB>          WSL swap size override (e.g. 8).
+  -ProxyMode <mode>   Proxy mode for -Proxy (e.g. loopback).
+
+STEPS
+  main     main_init.ps1 (wslconfig, proxy, Hyper-V/IIS setup)
+$(Get-ChildItem (Join-Path -Path $scriptPath_init_mainset -ChildPath "run_files/*.ps1") -File -ErrorAction SilentlyContinue | Sort-Object -Property Name | ForEach-Object { "  {0,-22} {1}" -f $_.BaseName, $_.Name })
+
+EXAMPLES
+  .\main_init.ps1 -ListStep                      # see what steps exist
+  .\main_init.ps1                                 # dry run everything
+  .\main_init.ps1 -Step 2 -Apply                  # apply only the 2_* step(s)
+  .\main_init.ps1 -Apply                          # apply everything
+
+"@
     exit 0
+}
+
+# --- Step registry: run_files/*.ps1 base names + the 'main' pseudo-step ---
+function Get-SetupSteps {
+    $dir = Join-Path -Path $scriptPath_init_mainset -ChildPath "run_files"
+    @('main') + @(Get-ChildItem "$($dir)/*.ps1" -File -ErrorAction SilentlyContinue | Sort-Object -Property Name | ForEach-Object { $_.BaseName })
+}
+
+# Show available steps and exit
+if ($ListStep) {
+    Write-Host "Available steps:" -ForegroundColor Cyan
+    Write-Host "  main               - main_init.ps1 (wslconfig, proxy, Hyper-V/IIS setup)" -ForegroundColor Gray
+    foreach ($f in (Get-ChildItem (Join-Path -Path $scriptPath_init_mainset -ChildPath "run_files/*.ps1") -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)) {
+        Write-Host ("  {0,-20}- {1}" -f $f.BaseName, $f.Name) -ForegroundColor Gray
+    }
+    Write-Host "`nUsage: .\main_init.ps1 -Step <name> [-Apply]   (partial names match, e.g. -Step winget)" -ForegroundColor Yellow
+    exit 0
+}
+
+# Resolve -Step: numeric prefix first (e.g. '1' matches all 1_* files, so every
+# file tied to step 1 runs), then 'main', then name partial match; fall back to listing
+$steps = Get-SetupSteps
+$selectedSteps = $null
+if ($Step) {
+    if ($Step -match '^\d+$') {
+        $selectedSteps = @($steps | Where-Object { $_ -imatch "^$Step`b" -or $_ -imatch "^$($Step)_" })
+    }
+    if (-not $selectedSteps -or $selectedSteps.Count -eq 0) {
+        $selectedSteps = @($steps | Where-Object { $_ -ieq $Step })
+    }
+    if (-not $selectedSteps -or $selectedSteps.Count -eq 0) {
+        $selectedSteps = @($steps | Where-Object { $_ -ilike "*$Step*" })
+    }
+    if (-not $selectedSteps -or $selectedSteps.Count -eq 0) {
+        Write-Host "[STEP] No step matching '$Step' found." -ForegroundColor Red
+        Write-Host ""
+        Write-Host "Available steps:" -ForegroundColor Cyan
+        Write-Host "  main               - main_init.ps1 (wslconfig, proxy, Hyper-V/IIS setup)" -ForegroundColor Gray
+        foreach ($f in (Get-ChildItem (Join-Path -Path $scriptPath_init_mainset -ChildPath "run_files/*.ps1") -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)) {
+            Write-Host ("  {0,-20}- {1}" -f $f.BaseName, $f.Name) -ForegroundColor Gray
+        }
+        exit 1
+    }
+    Write-Host "[STEP] Running selected step(s): $($selectedSteps -join ', ')" -ForegroundColor Cyan
+}
+
+# --- Windows-side kubectl <-> kind + docker bridge ---
+# With mirrored networking (.wslconfig) the distro's 127.0.0.1 loopback is
+# shared with Windows, so:
+#   * kubectl: the kind kubeconfig exported by the distro
+#     (~/.kube/config-kind-default, refreshed by WSL/Ubuntu/run_files/1_init.sh
+#     with its API server on 127.0.0.1:<port>) works as-is on Windows. We
+#     persist it as KUBECONFIG for the current user so plain `kubectl` reaches
+#     the kind cluster from PowerShell.
+#   * docker: the Docker CLI installed on Windows talks to the distro's docker
+#     daemon via the npipe proxy that `wsl` sets up, using a context with
+#     DOCKER_HOST=npipe//./pipe/docker_desktop.
+function Sync-WindowsKindBridge {
+    $distro = $general_defaults.main_distro
+    # NOTE: wsl.exe emits UTF-16 output that PowerShell garbles into 'U b u n t u',
+    # so probe the distro directly with a command instead of parsing `wsl -l`.
+    wsl -d $distro -- echo bridge-probe 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[bridge] WSL distro '$distro' not registered — skipping kind/docker bridge" -ForegroundColor DarkGray
+        return
+    }
+
+    # Locate the distro's kind kubeconfig (exported by 1_init.sh for the Windows bridge)
+    $distroUser = (wsl -d $distro -- whoami 2>$null)
+    if (-not $distroUser) { $distroUser = $env:USERNAME }
+    $distroUser = "$distroUser".Trim()
+    $kubeKind = "/home/$distroUser/.kube/config-kind-default"
+
+    $kubeConfigWindows = Join-Path $env:USERPROFILE '.kube\config'
+    wsl -d $distro -- test -f $kubeKind 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        if ($is_dry_run) {
+            Write-Host "[bridge] [DRY RUN] Would sync $kubeKind -> $kubeConfigWindows and set user KUBECONFIG" -ForegroundColor Magenta
+        } else {
+            $kubeDir = Split-Path $kubeConfigWindows -Parent
+            if (-not (Test-Path $kubeDir)) { New-Item -ItemType Directory -Force -Path $kubeDir | Out-Null }
+            $remoteHash = (wsl -d $distro -- md5sum $kubeKind 2>$null) -split '\s+' | Select-Object -First 1
+            $localHash = $null
+            if (Test-Path $kubeConfigWindows) {
+                $localHash = (Get-FileHash -Path $kubeConfigWindows -Algorithm MD5).Hash.ToLower()
+            }
+            if ($remoteHash -and $remoteHash -eq $localHash) {
+                Write-Host "[bridge] kubectl kubeconfig already up to date — skipping copy" -ForegroundColor DarkGray
+            } else {
+                wsl -d $distro -- cat $kubeKind | Set-Content -Path $kubeConfigWindows -Encoding ascii
+                Write-Host "[bridge] kubectl kubeconfig synced from $distro ($kubeKind -> $kubeConfigWindows)" -ForegroundColor Green
+            }
+            [System.Environment]::SetEnvironmentVariable('KUBECONFIG', $kubeConfigWindows, 'User')
+            $env:KUBECONFIG = $kubeConfigWindows
+        }
+    } else {
+        Write-Host "[bridge] No kind kubeconfig in $distro ($kubeKind missing) — run the WSL init first; skipping kubectl bridge" -ForegroundColor Yellow
+    }
+
+    # Docker CLI: create a context pointed at the distro's docker daemon via the
+    # npipe proxy (idempotent — only create/switch when missing)
+    $dockerCmd = (Get-Command -ErrorAction SilentlyContinue -Name docker)
+    if (-not $dockerCmd) {
+        if ($is_dry_run) {
+            Write-Host "[bridge] [DRY RUN] Would create docker context '$distro' (npipe) once docker CLI is installed" -ForegroundColor Magenta
+        } else {
+            Write-Warning "[bridge] docker CLI not found on PATH — re-run after installing Docker.DockerCLI to set up the docker context"
+        }
+        return
+    }
+    $contexts = (& $dockerCmd.Source context ls --format '{{.Name}}' 2>$null) -join ' '
+    if ($contexts -notmatch [regex]::Escape($distro)) {
+        if ($is_dry_run) {
+            Write-Host "[bridge] [DRY RUN] Would run: docker context create $distro --docker host=npipe//./pipe/docker_engine + docker context use $distro" -ForegroundColor Magenta
+        } else {
+            # Point the context at the WSL docker daemon (mirrored networking means the
+            # distro's /var/run/docker.sock is exposed on the Windows npipe proxy);
+            # `--default` is not a valid create flag, so switch via `context use`
+            & $dockerCmd.Source context create $distro --docker host=npipe//./pipe/docker_engine | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "[bridge] docker context create '$distro' failed (exit $LASTEXITCODE)"
+                return
+            }
+            Write-Host "[bridge] created docker context '$distro' -> npipe//./pipe/docker_engine (WSL docker daemon)" -ForegroundColor Green
+        }
+    } else {
+        Write-Host "[bridge] docker context '$distro' already exists — skipping create" -ForegroundColor DarkGray
+    }
+    if ($is_dry_run) {
+        Write-Host "[bridge] [DRY RUN] Would run: docker context use $distro" -ForegroundColor Magenta
+        return
+    }
+    $current = (& $dockerCmd.Source context inspect --format '{{.Name}}' 2>$null)
+    if ("$current".Trim() -ine $distro) {
+        & $dockerCmd.Source context use $distro | Out-Null
+        Write-Host "[bridge] docker CLI now uses context '$distro' -> $distro's docker daemon" -ForegroundColor Green
+    } else {
+        Write-Host "[bridge] docker CLI already using context '$distro'" -ForegroundColor DarkGray
+    }
 }
 
 # Define defaults (mirrors general/defaults.json)
@@ -281,11 +471,16 @@ if ($PSBoundParameters.ContainsKey('Proxy') -or $PSBoundParameters.ContainsKey('
 # NOTE: cannot reassign $Proxy here — it's a [switch]; the resolved mode lives
 # in $ProxyModeResolved (used for the distro-side --mode argument below).
 
+# When -Step selects specific run_files steps (and not 'main'), skip this
+# script's own setup (proxy, .wslconfig, wslconfig generation) below.
+$skip_main_setup = ($selectedSteps -and ($selectedSteps -notcontains 'main'))
+
 # --- WSL2 TCP-corruption workaround proxy (microsoft/WSL#42049) ---
 # 'loopback': run mitmproxy on the Windows host and point WSL's
 # apt/curl/docker at it — TLS then terminates on Windows' clean network
 # stack instead of the corrupting WSL2 inbound-TCP path.
 # 'unset': remove all proxy configuration (direct connections).
+if (-not $skip_main_setup) {
 $proxyScript = Join-Path $scriptPath_init_mainset "general\wsl\scripts\wsl_proxy.ps1"
 if (-not $ProxyModeResolved) {
     # No -Proxy/-ProxyMode passed: leave whatever proxy configuration exists as-is.
@@ -329,12 +524,18 @@ if ((Test-Path $wslConfigPath) -and (-not $Memory) -and (-not $Processors) -and 
     # Apply user override if present (deferred — user manages overrides via wsl.config.user.json)
     # Merge-UserOverride is intentionally deferred — users can manually merge .config\wsl\wsl.config.user.json
 }
+} # end if (-not $skip_main_setup)
 
 # --- Run each run file sequentially; track failures but continue the chain ---
 $run_files_dir = Join-Path -Path $scriptPath_init_mainset -ChildPath "run_files"
 $all_results = @{}
 foreach ($file in (Get-ChildItem "$($run_files_dir)/*.ps1" -File | Sort-Object -Property Name)) {
     $name = $file.BaseName
+    # When -Step is given, only run the selected step(s) — silently skip the rest,
+    # since the caller was explicit about what they wanted
+    if ($selectedSteps -and ($selectedSteps -notcontains $name)) {
+        continue
+    }
     Write-Host "`n[$name] Running $($file.Name)" -ForegroundColor Cyan
     # Reset $LASTEXITCODE so a stale code from a previous child isn't
     # misattributed to this one.
@@ -370,3 +571,6 @@ if ($failed.Count -gt 0) {
 } else {
     Write-Host "`n[COMPLETE] All steps completed successfully." -ForegroundColor Green
 }
+
+# --- Windows-side bridge: kubectl -> kind cluster + docker CLI -> distro daemon ---
+Sync-WindowsKindBridge

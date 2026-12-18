@@ -174,6 +174,9 @@ $extras = @(
     "Upgrade managed winget apps",
     "Install VS Code Remote-WSL extension",
     "Refresh environment PATH variables",
+    "Install krew (kubectl plugin manager)",
+    "Install krew plugins: ctx + ns",
+    "Register kubectl PowerShell completion + 'k' alias",
     "Run VS Code widgets restore script"
 )
 foreach ($e in $extras) {
@@ -273,6 +276,97 @@ install-app-winget -app_name "IrfanSkiljan.IrfanView"
 install-app-winget -app_name "BlenderFoundation.Blender"
 
 install-app-winget -app_name "Kubernetes.kubectl"
+
+# Refresh PATH so kubectl (freshly installed by winget) is callable below
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+
+# --- krew (kubectl plugin manager) ---
+# https://krew.sigs.k8s.io/docs/user-guide/setup/install/
+$commandName = (Get-Command -ErrorAction SilentlyContinue -Name kubectl)?.Name
+if ($commandName -ne $null -and $commandName -ne "") {
+    $krewRoot  = Join-Path $env:USERPROFILE ".krew"
+    $krewBin   = Join-Path $krewRoot "bin"
+    $krewExe   = Join-Path $krewBin "krew.exe"
+
+    if (Test-Path $krewExe) {
+        Write-Host "[krew] already installed — skipping" -ForegroundColor DarkGray
+    } else {
+        Write-Host "[krew] Installing..." -ForegroundColor Green
+        $krewVersion = "0.4.4" # https://github.com/kubernetes-sigs/krew/releases/latest
+        $krewZip     = Join-Path $env:TEMP "krew_windows_amd64.tar.gz"
+        $krewExtract = Join-Path $env:TEMP "krew_extract"
+        New-Item -ItemType Directory -Force -Path $krewExtract | Out-Null
+        try {
+            Invoke-WebRequest -Uri "https://github.com/kubernetes-sigs/krew/releases/download/v${krewVersion}/krew-windows_amd64.tar.gz" -OutFile $krewZip -UseBasicParsing -TimeoutSec 120
+            tar -xzf $krewZip -C $krewExtract
+            & (Join-Path $krewExtract "krew-windows_amd64.exe") install krew
+            if ($LASTEXITCODE -eq 0) {
+                # Persist krew's bin dir on the user PATH (idempotent)
+                $userPath = [System.Environment]::GetEnvironmentVariable("Path", "User")
+                if (-not ($userPath -split ';' | Where-Object { $_ -ieq $krewBin })) {
+                    [System.Environment]::SetEnvironmentVariable("Path", "$userPath;$krewBin", "User")
+                    Write-Host "[krew] added $krewBin to user PATH" -ForegroundColor Gray
+                }
+                if (-not ($env:Path -split ';' | Where-Object { $_ -ieq $krewBin })) { $env:Path += ";$krewBin" }
+            } else {
+                Write-Warning "[krew] install failed (exit code: $LASTEXITCODE)"
+            }
+        } catch {
+            Write-Warning "[krew] install failed: $_"
+        } finally {
+            Remove-Item -Force -Recurse -ErrorAction SilentlyContinue $krewZip, $krewExtract
+        }
+    }
+
+    # krew plugins: ctx (kubectx) + ns (namespace switching)
+    if (Test-Path $krewExe) {
+        # Ensure krew is callable in this session (krew install just added it to PATH)
+        $krewCommand = (Get-Command -ErrorAction SilentlyContinue -Name krew)?.Name
+        if ($krewCommand -eq $null -or $krewCommand -eq "") {
+            if (Test-Path $krewExe) { $env:Path += ";$krewBin" }
+        }
+        $installedPlugins = @()
+        $krewCommand = (Get-Command -ErrorAction SilentlyContinue -Name krew)?.Name
+        if ($krewCommand -ne $null -and $krewCommand -ne "") {
+            $installedPlugins = @(&(kubectl krew list) 2>$null | ForEach-Object { ($_ -split '\s+')[0].Trim() } | Where-Object { $_ })
+        }
+        foreach ($plugin in @("ctx", "ns")) {
+            if ($installedPlugins -contains $plugin) {
+                Write-Host "[krew] plugin '$plugin' already installed — skipping" -ForegroundColor DarkGray
+                continue
+            }
+            Write-Host "[krew] Installing plugin '$plugin'..." -ForegroundColor Gray
+            & kubectl krew install $plugin
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "[krew] '$plugin' plugin install skipped (offline or unavailable)"
+            }
+        }
+    }
+
+    # kubectl PowerShell completion + 'k' alias — persisted in the PowerShell 7
+    # (pwsh) profile so interactive sessions pick them up automatically.
+    $profileLine = 'Register-ArgumentCompleter -Native -CommandName kubectl -ScriptBlock { param($wordToComplete) kubectl completion powershell | Out-String | Invoke-Expression }; Set-Alias -Name k -Value kubectl -Force -Option AllScope'
+    $pwshProfilePath = [System.IO.Path]::Combine(
+        [System.Environment]::GetFolderPath('MyDocuments'),
+        'PowerShell', 'Microsoft.PowerShell_profile.ps1'
+    )
+    $pwshProfileContent = Get-Content $pwshProfilePath -Raw -ErrorAction SilentlyContinue
+    if ($pwshProfileContent -and $pwshProfileContent.Contains('Register-ArgumentCompleter -Native -CommandName kubectl')) {
+        Write-Host "[kubectl] completion + 'k' alias already in profile — skipping" -ForegroundColor DarkGray
+    } else {
+        $profileDir = Split-Path $pwshProfilePath -Parent
+        if (-not (Test-Path $profileDir)) { New-Item -ItemType Directory -Force -Path $profileDir | Out-Null }
+        Add-Content -Path $pwshProfilePath -Value "`n# kubectl completion + k alias (added by computer_config)`n$profileLine"
+        Write-Host "[kubectl] registered completion + 'k' alias in $pwshProfilePath" -ForegroundColor Gray
+    }
+
+    # Apply in the current session as well
+    Register-ArgumentCompleter -Native -CommandName kubectl -ScriptBlock { param($wordToComplete) kubectl completion powershell | Out-String | Invoke-Expression }
+    Set-Alias -Name k -Value kubectl -Force -Option AllScope
+} else {
+    Write-Warning "[krew] kubectl not found on PATH — skipping krew + kubectl completion setup"
+}
+
 install-app-winget -app_name "Microsoft.Azure.Kubelogin"
 # WSLg support this will be installed on wslG
 # install-app-winget -app_name "GIMP.GIMP"
@@ -282,6 +376,7 @@ install-app-winget -app_name "Mozilla.Firefox.DeveloperEdition"
 install-app-winget -app_name "SlackTechnologies.Slack"
 install-app-winget -app_name "Postman.Postman"
 install-app-winget -app_name "Microsoft.AzureCLI"
+install-app-winget -app_name "Docker.DockerCLI"
 
 # Azure CLI autocomplete registration
 pwsh -c {
