@@ -112,6 +112,15 @@ $pkg_groups = @(
         Packages = @(
             @{ Id = "Python.Python.3.13"; Note = "LTS runtime" }
         )
+    },
+    @{
+        Label   = "Cloud Native / Kubernetes (4)"
+        Packages = @(
+            @{ Id = "Helm.Helm"; Note = "K8s package manager" },
+            @{ Id = "Radius.Radius"; Note = "Cloud application platform" },
+            @{ Id = "Cilium.CiliumCLI"; Note = "Cilium CLI" },
+            @{ Id = "Cilium.Hubble"; Note = "Cilium observability CLI" }
+        )
     }
 )
 
@@ -177,6 +186,7 @@ $extras = @(
     "Install krew (kubectl plugin manager)",
     "Install krew plugins: ctx + ns",
     "Register kubectl PowerShell completion + 'k' alias",
+    "Run 'rad bicep download' after Radius install",
     "Run VS Code widgets restore script"
 )
 foreach ($e in $extras) {
@@ -377,6 +387,28 @@ install-app-winget -app_name "SlackTechnologies.Slack"
 install-app-winget -app_name "Postman.Postman"
 install-app-winget -app_name "Microsoft.AzureCLI"
 install-app-winget -app_name "Docker.DockerCLI"
+
+# --- Cloud Native / Kubernetes tooling ---
+install-app-winget -app_name "Helm.Helm"
+install-app-winget -app_name "Cilium.CiliumCLI"
+install-app-winget -app_name "Cilium.Hubble"
+
+# Radius last among this group: 'rad bicep download' needs the rad CLI on PATH,
+# so refresh PATH before invoking it.
+install-app-winget -app_name "Radius.Radius"
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+$radCommand = (Get-Command -ErrorAction SilentlyContinue -Name rad)?.Name
+if ($radCommand -ne $null -and $radCommand -ne "") {
+    Write-Host "[rad] Running 'rad bicep download'..." -ForegroundColor Gray
+    & rad bicep download
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "[rad] 'rad bicep download' failed (exit code: $LASTEXITCODE)"
+    } else {
+        Write-Host "[rad] Bicep module downloaded for Radius" -ForegroundColor Green
+    }
+} else {
+    Write-Warning "[rad] rad CLI not found on PATH — skipping 'rad bicep download'"
+}
 
 # Azure CLI autocomplete registration
 pwsh -c {
