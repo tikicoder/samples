@@ -2,6 +2,7 @@
   "main_distro": "Ubuntu",
   "supported_distros": [ "Ubuntu", "Debian", "Alpine" ],
   "tmp_directory": "/tmp/general_setup_temp",
+  "windows_temp_directory": "C:\\Windows\\Temp",
   "wsl_share_path": "\\\\wsl.localhost",
   "yq_version": "latest",
   "wsl_auto": {

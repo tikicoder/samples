@@ -172,7 +172,8 @@ if ($Step) {
 #     the kind cluster from PowerShell.
 #   * docker: the Docker CLI installed on Windows talks to the distro's docker
 #     daemon via the npipe proxy that `wsl` sets up, using a context with
-#     DOCKER_HOST=npipe//./pipe/docker_desktop.
+#     127.0.0.1:2375 (systemd drop-in written by WSL/Ubuntu/run_files/1_init.sh;
+#     wslproxy/npipe is not available for standalone dockerd).
 function Sync-WindowsKindBridge {
     $distro = $general_defaults.main_distro
     # NOTE: wsl.exe emits UTF-16 output that PowerShell garbles into 'U b u n t u',
@@ -215,34 +216,74 @@ function Sync-WindowsKindBridge {
         Write-Host "[bridge] No kind kubeconfig in $distro ($kubeKind missing) — run the WSL init first; skipping kubectl bridge" -ForegroundColor Yellow
     }
 
-    # Docker CLI: create a context pointed at the distro's docker daemon via the
-    # npipe proxy (idempotent — only create/switch when missing)
+    # Docker CLI: point the host docker CLI at the distro daemon over TCP.
+    # There is no public npipe bridge for standalone dockerd (wslproxy ships
+    # only inside Docker Desktop), so the distro exposes dockerd on
+    # 127.0.0.1:2375 (systemd drop-in written by WSL/Ubuntu/run_files/1_init.sh)
+    # and mirrored networking makes that reachable from Windows as localhost.
+    # Contexts are updated in place (idempotent): old npipe endpoints from a
+    # previous approach are rewritten to the TCP endpoint.
     $dockerCmd = (Get-Command -ErrorAction SilentlyContinue -Name docker)
     if (-not $dockerCmd) {
         if ($is_dry_run) {
-            Write-Host "[bridge] [DRY RUN] Would create docker context '$distro' (npipe) once docker CLI is installed" -ForegroundColor Magenta
+            Write-Host "[bridge] [DRY RUN] Would create docker context '$distro' (tcp://localhost:2375) once docker CLI is installed" -ForegroundColor Magenta
         } else {
             Write-Warning "[bridge] docker CLI not found on PATH — re-run after installing Docker.DockerCLI to set up the docker context"
         }
         return
     }
+    $tcpEndpoint = 'tcp://localhost:2375'
+    # Heal any context still pointing at a dead npipe (e.g. created by the
+    # old bridge or the Docker Desktop default context) — inspect without
+    # --format so a nonexistent context errors cleanly instead of throwing.
+    foreach ($ctx in (& $dockerCmd.Source context inspect 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue)) {
+        $ctxEndpoint = "$($ctx.DockerHost.Host)"
+        if ($ctxEndpoint -match 'npipe') {
+            Write-Host "[bridge] context '$($ctx.Name)' points at dead npipe endpoint '$ctxEndpoint' — repointing to $tcpEndpoint" -ForegroundColor Yellow
+            # This docker CLI has no in-place endpoint edit (no --from-context),
+            # so update the context file directly, then heal the registry
+            # default (npipe) if it exists as a separate context.
+            $ctxFile = Join-Path $env:USERPROFILE ".docker\contexts\meta\$($ctx.Name)\meta.json"
+            if (Test-Path $ctxFile) {
+                $meta = Get-Content $ctxFile -Raw | ConvertFrom-Json
+                $meta.Hosts.Default = [pscustomobject]@{ Host = $tcpEndpoint }
+                $meta | ConvertTo-Json -Depth 10 | Set-Content $ctxFile -Encoding ascii
+                Write-Host "[bridge] updated $($ctxFile) -> $tcpEndpoint" -ForegroundColor Green
+            } else {
+                & $dockerCmd.Source context rm -f $ctx.Name 2>$null | Out-Null
+                & $dockerCmd.Source context create $ctx.Name --docker host=$tcpEndpoint | Out-Null
+            }
+        }
+    }
     $contexts = (& $dockerCmd.Source context ls --format '{{.Name}}' 2>$null) -join ' '
     if ($contexts -notmatch [regex]::Escape($distro)) {
         if ($is_dry_run) {
-            Write-Host "[bridge] [DRY RUN] Would run: docker context create $distro --docker host=npipe//./pipe/docker_engine + docker context use $distro" -ForegroundColor Magenta
+            Write-Host "[bridge] [DRY RUN] Would run: docker context create $distro --docker host=$tcpEndpoint + docker context use $distro" -ForegroundColor Magenta
         } else {
-            # Point the context at the WSL docker daemon (mirrored networking means the
-            # distro's /var/run/docker.sock is exposed on the Windows npipe proxy);
-            # `--default` is not a valid create flag, so switch via `context use`
-            & $dockerCmd.Source context create $distro --docker host=npipe//./pipe/docker_engine | Out-Null
+            & $dockerCmd.Source context create $distro --docker host=$tcpEndpoint | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 Write-Warning "[bridge] docker context create '$distro' failed (exit $LASTEXITCODE)"
                 return
             }
-            Write-Host "[bridge] created docker context '$distro' -> npipe//./pipe/docker_engine (WSL docker daemon)" -ForegroundColor Green
+            Write-Host "[bridge] created docker context '$distro' -> $tcpEndpoint (WSL docker daemon)" -ForegroundColor Green
         }
     } else {
-        Write-Host "[bridge] docker context '$distro' already exists — skipping create" -ForegroundColor DarkGray
+        # Ensure an existing context uses the TCP endpoint (may predate this fix)
+        $ctxHost = (& $dockerCmd.Source context inspect $distro --format '{{.Host.Host}}' 2>$null)
+        if ("$ctxHost".Trim() -ine $tcpEndpoint) {
+            if (-not $is_dry_run) {
+                & $dockerCmd.Source context create $distro --docker host=$tcpEndpoint --from-context $distro 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    & $dockerCmd.Source context rm -f $distro 2>$null | Out-Null
+                    & $dockerCmd.Source context create $distro --docker host=$tcpEndpoint | Out-Null
+                }
+                Write-Host "[bridge] docker context '$distro' endpoint updated -> $tcpEndpoint" -ForegroundColor Green
+            } else {
+                Write-Host "[bridge] [DRY RUN] Would update docker context '$distro' endpoint to $tcpEndpoint" -ForegroundColor Magenta
+            }
+        } else {
+            Write-Host "[bridge] docker context '$distro' already points at $tcpEndpoint — skipping create" -ForegroundColor DarkGray
+        }
     }
     if ($is_dry_run) {
         Write-Host "[bridge] [DRY RUN] Would run: docker context use $distro" -ForegroundColor Magenta
@@ -306,6 +347,10 @@ function Relaunch-UnderPwsh {
     if ($Processors) { $relaunchArgs += '-Processors', $Processors }
     if ($Swap) { $relaunchArgs += '-Swap', $Swap }
     if ($ProxyModeResolved) { $relaunchArgs += '-ProxyMode', $ProxyModeResolved }
+    # Preserve -Step/-ListStep across the relaunch (previously dropped, so the
+    # elevated child silently ran ALL steps).
+    if ($Step) { $relaunchArgs += '-Step', $Step }
+    if ($ListStep) { $relaunchArgs += '-ListStep' }
 
     Start-Process pwsh -Verb RunAs -ArgumentList $relaunchArgs -Wait
     exit 0
@@ -366,6 +411,9 @@ if ($is_dry_run) {
         Start-Sleep -Seconds 2
         $arguments = "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Apply"
         if ($ProxyModeResolved) { $arguments += "-ProxyMode", $ProxyModeResolved }
+        # Preserve -Step/-ListStep across elevation (previously dropped).
+        if ($Step) { $arguments += "-Step", $Step }
+        if ($ListStep) { $arguments += "-ListStep" }
         Start-Process pwsh -Verb RunAs -ArgumentList $arguments
         exit
     } else {

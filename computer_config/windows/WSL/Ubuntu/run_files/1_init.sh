@@ -394,6 +394,60 @@ fi
 
 echo "Docker setup complete. Run 'newgrp docker' or re-login for group changes."
 
+# Expose the docker daemon to the Windows host over TCP (loopback only).
+# Windows kubectl reaches the kind cluster via kubeconfig; the Windows docker
+# CLI needs a real endpoint. There is no public npipe bridge for standalone
+# dockerd (wslproxy ships only inside Docker Desktop), so with mirrored
+# networking (.wslconfig) a loopback TCP listener on 127.0.0.1:2375 is reachable
+# from Windows as localhost:2375. Loopback bind = not exposed to the LAN.
+echo "Docker TCP listener (Windows bridge)"
+if [ "$_mode" = "apply" ]; then
+  sudo install -d -m 0755 /etc/systemd/system/docker.service.d
+  if sudo systemctl is-active docker 2>/dev/null | grep -qx inactive || ! sudo systemctl cat docker >/dev/null 2>&1; then
+    echo "[docker] dockerd is not systemd-managed — Windows TCP bridge requires systemd; skipping drop-in" >&2
+  else
+    _docker_bridge_conf="/etc/systemd/system/docker.service.d/10-tcp-bridge.conf"
+    _docker_bridge_target="ExecStart=/usr/bin/dockerd -H fd:// -H tcp://127.0.0.1:2375 --containerd=/run/containerd/containerd.sock"
+    if [ -f "$_docker_bridge_conf" ] && sudo grep -qF "$_docker_bridge_target" "$_docker_bridge_conf"; then
+      echo "[docker] TCP bridge drop-in already in place"
+      _docker_bridge_needs_restart=false
+    elif [ -n "${windows_temp_directory:-}" ] && [ -f "$(wslpath "$windows_temp_directory" 2>/dev/null)/10-tcp-bridge.conf" ]; then
+      # Windows staged the drop-in in its own temp dir during setup — the
+      # file is visible here through /mnt/c (mirrored networking). Copy it
+      # in rather than regenerating it, so the Windows side stays in charge.
+      dr sudo install -m 0644 "$(wslpath "$windows_temp_directory")/10-tcp-bridge.conf" "$_docker_bridge_conf"
+      echo "[docker] installed $_docker_bridge_conf from Windows staging ($(windows_temp_directory))"
+      _docker_bridge_needs_restart=true
+    else
+      sudo tee "$_docker_bridge_conf" > /dev/null <<EOF
+# Windows bridge: expose docker API on loopback TCP so the host's docker CLI
+# can reach this daemon (mirrored networking makes 127.0.0.1:2375 reachable
+# from Windows). Loopback only — never exposed to the LAN.
+[Service]
+ExecStart=
+$_docker_bridge_target
+EOF
+      echo "[docker] wrote $_docker_bridge_conf"
+      _docker_bridge_needs_restart=true
+    fi
+    if [ "$_docker_bridge_needs_restart" = "true" ] || ! ss -Hltn 2>/dev/null | grep -q '127.0.0.1:2375'; then
+      # (Re)start only when the config changed OR the listener is somehow down
+      # (e.g. first apply after an earlier manual start without the drop-in).
+      sudo systemctl daemon-reload
+      sudo systemctl restart docker
+      if ss -Hltn 2>/dev/null | grep -q '127.0.0.1:2375'; then
+        echo "[docker] TCP bridge active: 127.0.0.1:2375 (reachable from Windows via mirrored networking)"
+      else
+        echo "WARNING: [docker] TCP bridge did not come up on 127.0.0.1:2375 — check 'systemctl status docker'" >&2
+      fi
+    else
+      echo "[docker] already listening on 127.0.0.1:2375 — skipping restart"
+    fi
+  fi
+else
+  echo "[DRY RUN] Would add /etc/systemd/system/docker.service.d/10-tcp-bridge.conf (-H tcp://127.0.0.1:2375) and restart docker if not already listening"
+fi
+
 # jq
 apt_install_missing jq
 
