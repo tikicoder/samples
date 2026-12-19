@@ -61,12 +61,13 @@ $pkg_groups = @(
         )
     },
     @{
-        Label   = "Utilities (4)"
+        Label   = "Utilities (5)"
         Packages = @(
             @{ Id = "7zip.7zip"; Note = "Archive tool" },
             @{ Id = "IrfanSkiljan.IrfanView"; Note = "Image viewer" },
             @{ Id = "Kubernetes.kubectl"; Note = "CLI" },
-            @{ Id = "Microsoft.Bicep"; Note = "Bicep CLI" }
+            @{ Id = "Microsoft.Bicep"; Note = "Bicep CLI" },
+            @{ Id = "Docker.Buildx"; Note = "Extended docker build (BuildKit)" }
         )
     },
     @{
@@ -187,6 +188,7 @@ $extras = @(
     "Install krew plugins: ctx + ns",
     "Register kubectl PowerShell completion + 'k' alias",
     "Run 'rad bicep download' after Radius install",
+    "Install docker CLI plugins: buildx (winget) + compose (GitHub release)",
     "Run VS Code widgets restore script"
 )
 foreach ($e in $extras) {
@@ -434,6 +436,90 @@ pwsh -c {
 install-app-winget -app_name "Microsoft.AzureStorageExplorer"
 install-app-winget -app_name "Python.Python.3.13"
 install-app-winget -app_name "Microsoft.Bicep"
+
+# --- Docker CLI plugins for the Windows docker.exe ---
+# Docker.Buildx comes from winget; docker compose has no winget package, so it
+# is fetched from the GitHub release and dropped into the docker CLI plugin dirs.
+# The winget Docker.DockerCLI package dir is patched FIRST so the docker.exe the
+# user actually invokes picks the plugins up, then standard plugin dirs get the
+# same copies for robustness.
+# Required for 'docker build' (BuildKit) and 'docker compose' on the host side
+# of the TCP bridge to the WSL docker daemon.
+$wingetDockerPkgDir = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter "Docker.DockerCLI*" -ErrorAction SilentlyContinue |
+    Where-Object { Test-Path (Join-Path $_.FullName "docker\docker.exe") } |
+    Select-Object -First 1
+
+function Get-DockerCliPluginDirs {
+    $dirs = @()
+    if ($script:wingetDockerPkgDir) {
+        $dockerDir = Join-Path $script:wingetDockerPkgDir.FullName "docker"
+        if (Test-Path $dockerDir) { $dirs += $dockerDir }
+    }
+    $dirs += (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links")
+    $dirs += (Join-Path $env:ProgramFiles "Docker\cli-plugins")
+    $dirs += (Join-Path $env:USERPROFILE ".docker\cli-plugins")
+    return $dirs
+}
+
+function Install-DockerCliPlugin {
+    param(
+        [string]$PluginName,
+        [string]$ExePath,
+        [string]$DownloadUrl
+    )
+    if (-not $ExePath -or -not (Test-Path $ExePath)) {
+        if (-not $DownloadUrl) {
+            Write-Warning "[docker-plugins] $PluginName not found and no download URL provided"
+            return $false
+        }
+        $tmpExe = Join-Path $env:TEMP "docker-$PluginName.exe"
+        try {
+            Write-Host "[docker-plugins] Downloading $PluginName..." -ForegroundColor Gray
+            Invoke-WebRequest -Uri $DownloadUrl -OutFile $tmpExe -UseBasicParsing -TimeoutSec 180
+            $ExePath = $tmpExe
+        } catch {
+            Write-Warning "[docker-plugins] Failed to download $PluginName : $_"
+            return $false
+        }
+    }
+    $installed = $false
+    foreach ($d in (Get-DockerCliPluginDirs)) {
+        try {
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            Copy-Item -Force -Path $ExePath -Destination (Join-Path $d "docker-$PluginName.exe")
+            Write-Host "[docker-plugins] Installed docker-$PluginName.exe -> $d" -ForegroundColor Green
+            $installed = $true
+        } catch {
+            Write-Warning "[docker-plugins] Copy to $d failed : $_"
+        }
+    }
+    if (Test-Path (Join-Path $env:TEMP "docker-$PluginName.exe")) {
+        Remove-Item -Force (Join-Path $env:TEMP "docker-$PluginName.exe") -ErrorAction SilentlyContinue
+    }
+    return $installed
+}
+
+# Locate the buildx plugin: winget installs it as its own package
+# (Docker.Buildx), with a PATH alias; also accept docker-buildx.exe sitting
+# next to docker.exe or on PATH from older installs.
+$buildxExe = $null
+if ($wingetDockerPkgDir) {
+    $candidate = Join-Path $wingetDockerPkgDir.FullName "docker\docker-buildx.exe"
+    if (Test-Path $candidate) { $buildxExe = $candidate }
+}
+if (-not $buildxExe) {
+    $buildxPkgDir = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter "Docker.Buildx*" -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName "docker-buildx.exe") } |
+        Select-Object -First 1
+    if ($buildxPkgDir) { $buildxExe = Join-Path $buildxPkgDir.FullName "docker-buildx.exe" }
+}
+if (-not $buildxExe) {
+    $buildxExe = (Get-Command docker-buildx -ErrorAction SilentlyContinue)?.Source
+}
+
+$composeAsset = "https://github.com/docker/compose/releases/latest/download/docker-compose-windows-$(if ([System.Environment]::Is64BitOperatingSystem) { 'x86_64' } else { 'i386' }).exe"
+Install-DockerCliPlugin -PluginName "buildx" -ExePath $buildxExe
+Install-DockerCliPlugin -PluginName "compose" -ExePath $null -DownloadUrl $composeAsset
 
 # Install NuGet first (needed for PSGallery module installs below)
 
