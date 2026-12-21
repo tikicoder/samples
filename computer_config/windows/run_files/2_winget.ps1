@@ -439,6 +439,25 @@ install-app-winget -app_name "Python.Python.3.13"
 install-app-winget -app_name "Microsoft.Bicep"
 install-app-winget -app_name "ShiningLight.OpenSSL.Dev"
 
+# The OpenSSL MSI does not add its bin dir to PATH — append it if missing so the
+# 'openssl' CLI is reachable from new shells. Requires elevation; if denied, warn.
+$openSslBin = "C:\Program Files\OpenSSL-Win64\bin"
+if (Test-Path $openSslBin) {
+    $envKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+    try {
+        $machinePath = (Get-ItemProperty -Path $envKey -Name Path -ErrorAction Stop).Path
+        if ($machinePath -notlike "*OpenSSL-Win64*") {
+            Set-ItemProperty -Path $envKey -Name Path -Value "$machinePath;$openSslBin" -Type ExpandString -ErrorAction Stop
+            Write-Host "[openssl] Added $openSslBin to Machine PATH" -ForegroundColor Green
+        }
+    } catch {
+        Write-Warning "[openssl] Could not update Machine PATH (needs elevation): $_"
+    }
+    if (-not $env:Path.Contains("OpenSSL-Win64")) {
+        $env:Path = "$($env:Path);$openSslBin"
+    }
+}
+
 # --- Docker CLI plugins for the Windows docker.exe ---
 # Docker.Buildx comes from winget; docker compose has no winget package, so it
 # is fetched from the GitHub release and dropped into the docker CLI plugin dirs.
