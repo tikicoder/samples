@@ -61,13 +61,14 @@ $pkg_groups = @(
         )
     },
     @{
-        Label   = "Utilities (5)"
+        Label   = "Utilities (6)"
         Packages = @(
             @{ Id = "7zip.7zip"; Note = "Archive tool" },
             @{ Id = "IrfanSkiljan.IrfanView"; Note = "Image viewer" },
             @{ Id = "Kubernetes.kubectl"; Note = "CLI" },
             @{ Id = "Microsoft.Bicep"; Note = "Bicep CLI" },
-            @{ Id = "Docker.Buildx"; Note = "Extended docker build (BuildKit)" }
+            @{ Id = "Docker.Buildx"; Note = "Extended docker build (BuildKit)" },
+            @{ Id = "ShiningLight.OpenSSL.Dev"; Note = "OpenSSL dev tooling" }
         )
     },
     @{
@@ -436,6 +437,7 @@ pwsh -c {
 install-app-winget -app_name "Microsoft.AzureStorageExplorer"
 install-app-winget -app_name "Python.Python.3.13"
 install-app-winget -app_name "Microsoft.Bicep"
+install-app-winget -app_name "ShiningLight.OpenSSL.Dev"
 
 # --- Docker CLI plugins for the Windows docker.exe ---
 # Docker.Buildx comes from winget; docker compose has no winget package, so it
